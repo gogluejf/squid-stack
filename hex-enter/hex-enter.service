@@ -1,0 +1,25 @@
+# hex-enter — systemd user unit
+# Fires a real Enter key after each Hex dictation completes.
+# Deploy to: ~/.config/systemd/user/hex-enter.service
+#
+# Deploy (idempotent):
+#   install -Dm755 hex_enter.py      ~/.local/bin/hex_enter.py
+#   install -Dm755 hex-enter-toggle  ~/.local/bin/hex-enter-toggle
+#   install -Dm644 hex-enter.service ~/.config/systemd/user/hex-enter.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hex-enter
+#
+# Toggle live (no restart):  hex-enter-toggle on|off|status|delay <ms>
+# Logs:                      journalctl --user -u hex-enter -n 20
+
+[Unit]
+Description=Fire Enter after Hex dictation completes
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/hex_enter.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

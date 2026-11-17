@@ -102,31 +102,19 @@ else
 fi
 
 # ─── 4. Configure OpenCode for Ollama ───────────────────────────────────────
-OPENCODE_CONFIG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/opencode"
-mkdir -p "$OPENCODE_CONFIG_DIR"
-
-# OpenCode auto-discovers Ollama at localhost:11434 — no config needed for local.
-# But let's make sure there's a valid opencode.jsonc in case of issues.
+# Template: config/opencode.jsonc in this project. Deployed only if absent —
+# never clobber a user-customized config.
 OPENCODE_JSONC="$HOME/.config/opencode/opencode.jsonc"
-mkdir -p "$(dirname "$OPENCODE_JSONC")"
+OPENCODE_JSONC_SRC="$SCRIPT_DIR/config/opencode.jsonc"
 
-if [[ ! -f "$OPENCODE_JSONC" ]]; then
-    cat > "$OPENCODE_JSONC" <<'EOF'
-{
-  "$schema": "https://opencode.ai/config.json",
-  "model": "ollama/qwen3:1.7b",
-  "providers": {
-    "ollama": {
-      "settings": {
-        "baseURL": "http://127.0.0.1:11434/v1"
-      }
-    }
-  }
-}
-EOF
-    info "OpenCode configured → $OPENCODE_JSONC"
-else
+if [ ! -f "$OPENCODE_JSONC_SRC" ]; then
+    warn "OpenCode config template not found at $OPENCODE_JSONC_SRC — skipping"
+elif [ -f "$OPENCODE_JSONC" ]; then
     info "OpenCode config already exists at $OPENCODE_JSONC (leaving as-is)"
+else
+    mkdir -p "$(dirname "$OPENCODE_JSONC")"
+    install -Dm644 "$OPENCODE_JSONC_SRC" "$OPENCODE_JSONC"
+    info "OpenCode configured → $OPENCODE_JSONC (model: ollama/qwen3:1.7b, local Ollama)"
 fi
 
 # ─── 4b. Deploy + start OpenCode as a systemd user service ──────────────────
@@ -182,6 +170,15 @@ echo "→ Downloading Hex speech models (Parakeet v3 + Unified English)..."
     warn "parakeet_v3 download failed — do it in Hex's model picker (Settings → Model)"
 ~/.local/bin/hex model install parakeet_unified_en 2>/dev/null || \
     warn "parakeet_unified_en download failed — do it in Hex's model picker"
+
+# ─── 5b. hex-enter daemon + tray icon ──────────────────────────────────────
+# Delegated to its own setup script (also runnable standalone).
+if [ -f "$SCRIPT_DIR/hex-enter/install.sh" ]; then
+    bash "$SCRIPT_DIR/hex-enter/install.sh" || \
+        warn "hex-enter install failed — run manually: $SCRIPT_DIR/hex-enter/install.sh"
+else
+    warn "hex-enter/install.sh not found — skipping auto-Enter install"
+fi
 
 # ─── 6. Vulkan check ────────────────────────────────────────────────────────
 if ! command -v vulkaninfo &>/dev/null; then

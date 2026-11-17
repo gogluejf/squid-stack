@@ -1,0 +1,195 @@
+{
+  "plan_name": "hex-companion",
+  "title": "Hex Companion \u2014 Wear OS presentation remote",
+  "why": "Control laptop microphone dictation from Pixel Watch through paired phone and Tailscale.",
+  "outcomes": "Acknowledged hold-to-record, no paste/focus stealing, shared Squid queue delivery, safe disconnects, documented two-APK deployment. Design: ../../../hex-companion/DESIGN.md.",
+  "milestones": [
+    {
+      "number": "1",
+      "name": "Safe laptop capture gateway",
+      "pattern": [
+        "Shared coordinator with authenticated transport adapter"
+      ],
+      "objective": "Give keyboard and remote controls one capture owner and safe control protocol.",
+      "success": "Fake clients prove ownership, cancellation and retry semantics before device integration.",
+      "diagram": "flowchart LR\nClient --> Bridge\nBridge --> Coordinator\nCoordinator --> HexCLI\nCoordinator --> SquidQueue",
+      "tasks": [
+        {
+          "number": "1.1",
+          "name": "Extract shared capture ownership",
+          "type": "feature",
+          "what": "Move reusable capture operations into a local coordinator shared by Sponge and Companion.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "~ hex-enter/hex_sponge.py",
+            "+ hex-enter/capture_control.py",
+            "+ hex-enter/test_capture_control.py"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Keep native Hex shortcut and ENTER behavior unchanged; remote start only in SQUID mode.",
+            "One capture owner, stable IDs, start/stop/cancel serialization; reject unrelated native Hex activity.",
+            "stop --print returns exact invocation transcript; no watch audio, history matching, paste or xdotool SQUID delivery.",
+            "Use queued-input project client for durable acknowledged submission; block release until that dependency exists.",
+            "Mode changes, repeated gestures, no speech, start/stop failure and shutdown tested with fake Hex CLI."
+          ],
+          "verify": [
+            "python3 -m unittest discover -s hex-enter -p \"test_*.py\""
+          ]
+        },
+        {
+          "number": "1.2",
+          "name": "Implement private bridge with lease-safe protocol",
+          "type": "feature",
+          "what": "Add loopback-only control API and authenticated Tailscale Serve setup with explicit receipts.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "+ hex-companion/bridge/server.py",
+            "+ hex-companion/tests/test_bridge.py",
+            "+ hex-companion/install.sh"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Strict version/IDs/size/rate/deadline validation; revocable token and private files; normal certificate validation.",
+            "No Funnel or public binding; tailnet allowlist plus application credential; explicit missing-Serve error.",
+            "Duplicate commands idempotent; late start after stop tombstone rejected; old stop cannot affect new capture.",
+            "Lease expiry cancels owned recording without submission; max duration and separate processing timeout enforced.",
+            "Restart never restarts mic automatically; unrelated native capture is not cancelled.",
+            "Real-time ack reflects laptop state, not merely relay receipt; metadata logs exclude transcript/token."
+          ],
+          "verify": [
+            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
+            "bash -n hex-companion/install.sh"
+          ]
+        }
+      ]
+    },
+    {
+      "number": "2",
+      "name": "Wear OS companion and deployment",
+      "pattern": [
+        "Native paired applications and explicit presentation session"
+      ],
+      "objective": "Deliver press-and-hold control through a reliable phone relay with honest feedback.",
+      "success": "Real Pixel Watch and phone complete repeated acknowledged captures with phone screen off.",
+      "diagram": "flowchart LR\nWatch --> WearDataLayer\nWearDataLayer --> PhoneRelay\nPhoneRelay --> Tailscale\nTailscale --> LaptopAck\nLaptopAck --> Watch",
+      "tasks": [
+        {
+          "number": "2.1",
+          "name": "Build paired apps and presentation relay spike",
+          "type": "feature",
+          "what": "Create phone/wear/protocol Gradle modules and prove Data Layer plus Tailscale relay on actual devices.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "+ hex-companion/android/",
+            "+ hex-companion/README.md"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Verify current official Wear/Android SDK documentation before selecting versions and foreground-service type.",
+            "Pin wrapper/dependencies; matching application ID/signing per Data Layer requirements; signing secrets excluded.",
+            "Phone foreground-started presentation service with visible notification/Stop; screen-off relay tested within background restrictions.",
+            "Only selected paired watch messages accepted; token protected on phone; no microphone permission/audio capture.",
+            "Phone VPN traffic reaches loopback bridge through private HTTPS Serve; do not assume watch inherits VPN.",
+            "ADB/SDK prerequisites and explicit device pairing documented; no unsupported guessed API calls."
+          ],
+          "verify": [
+            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "Manual: paired watch/phone relay with phone screen off and laptop fake capture"
+          ]
+        },
+        {
+          "number": "2.2",
+          "name": "Add hold gesture and acknowledged watch states",
+          "type": "feature",
+          "what": "Implement octopus press/release UI, haptics and correlation-safe state updates.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "~ hex-companion/android/wear/",
+            "~ hex-companion/android/phone/",
+            "~ hex-companion/android/protocol/"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Press-down starts immediately; release stops; touch cancellation/background cancels; quick release during starting is safe.",
+            "Show Starting until laptop recording ack, then Listening; distinct accepted/error haptics.",
+            "Lease renew only while held; reconnect never replays start or revives recording.",
+            "Release does not wait for transcription; watch shows Transcribing/Sending/Queued state with matching IDs.",
+            "Stale status cannot overwrite new capture; empty/no-speech outcome sends nothing.",
+            "No permanent wake lock; screen-off/interruption and two-controller cases tested."
+          ],
+          "verify": [
+            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "Manual: 30 gestures including short tap, cancellation and disconnect"
+          ]
+        },
+        {
+          "number": "2.3",
+          "name": "Connect Squid receipts and finish deployment",
+          "type": "feature",
+          "what": "Integrate existing queue client outcomes and document personal two-APK installation and upgrades.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "~ hex-companion/bridge/server.py",
+            "~ hex-companion/android/phone/",
+            "~ hex-companion/android/wear/",
+            "~ hex-companion/install.sh",
+            "~ hex-companion/README.md"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Reuse queued-input normal-TUI launcher and exact target policy; no second launcher or terminal title matching.",
+            "Success means durable accepted/queued receipt, not assistant finished; failures retain laptop outbox with same UUID.",
+            "No transcript on phone/watch by default; explicit endpoint/token pairing and revocation documented.",
+            "Install phone/watch separately by explicit adb serial; preserve signing identity; verify paired versions.",
+            "Laptop setup checks dependencies before starting, uses existing coordinator and never silently sudo-installs or exposes public ports.",
+            "Sponge and keyboard behavior still work; remote failures never paste anywhere."
+          ],
+          "verify": [
+            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
+            "bash -n hex-companion/install.sh",
+            "cd hex-companion/android && ./gradlew test assembleDebug"
+          ]
+        },
+        {
+          "number": "2.4",
+          "name": "Validate presentation reliability and document measured limits",
+          "type": "feature",
+          "what": "Run the real-device latency and failure matrix and record results before calling the tool presentation-ready.",
+          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "files": [
+            "+ hex-companion/VALIDATION.md",
+            "~ hex-companion/tests/",
+            "~ hex-companion/android/"
+          ],
+          "snippet": [
+            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+          ],
+          "acceptance": [
+            "Measure warm press/start ack and release/stop ack separately from transcription; target p95 <=500 ms over 30 gestures, report actual results.",
+            "Test phone screen off, Bluetooth/Wi-Fi watch paths, LTE/Tailscale, VPN disabled, service killed, laptop suspend and lock.",
+            "Disconnect never leaves indefinite recording; late/duplicate commands never submit twice; no auto-resume mic.",
+            "Email/editor content, focus and clipboard unchanged; Squid busy/auth-pending uses queues without answering permissions.",
+            "Document SDK/service limitations and configuration requirements honestly; no guarantee based only on emulator tests.",
+            "No paid model calls needed for protocol tests; no automatic commits."
+          ],
+          "verify": [
+            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
+            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "Manual: execute DESIGN.md real-device matrix and record measured outcomes"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Ctrl+Shift+Space in SQUID mode: Hex CLI capture, no paste, targeted X11 delivery.
-Hex's own shortcut is untouched. Failed deliveries are saved, never replayed.
+"""Ctrl+Shift+Space in SQUID mode: Hex CLI capture, acknowledged queue delivery.
+Hex's own shortcut is untouched. Delivery goes through the squid-os input
+gateway (application receipt proves admission — never X events). Failed or
+uncertain deliveries are saved to a private outbox, never replayed automatically.
 """
 import json
 import math
 import os
-from pathlib import Path
+import re
 import subprocess
-import threading
+import sys
 import time
-import gi
-gi.require_version('Gtk', '3.0')
-gi.require_version('Gdk', '3.0')
-from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
-from Xlib import display, XK
+import uuid as uuidlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import squid_client  # noqa: E402
 
 HOME = Path.home()
 MODE = HOME / '.config/hex-enter/mode'
 OUTBOX = HOME / '.local/state/hex-enter/squid-outbox.jsonl'
 ICON = Path(__file__).resolve().parent / 'icons/hex-enter-squid.png'
+
+# Outbox statuses that belong to the old xdotool prototype. They lack stable
+# request IDs and receipts; they require manual review and are NEVER replayed.
+LEGACY_STATUSES = {'x-events-sent', 'pending-squid-delivery'}
+# Statuses safe to retry with the SAME id (server-side dedup keeps them unique).
+RETRYABLE_STATUSES = {'sending', 'uncertain'}
 
 
 def squid_mode():
@@ -32,32 +40,232 @@ def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=120, **kwargs)
 
 
-def deliver(text):
-    """Send X events directly to one visible Squid terminal, without activation.
-    Command success means X events sent, not application acknowledgement.
-    Refuse ambiguous targets rather than guessing a window.
+def append_outbox(entry, path=None):
+    """Append one JSONL entry atomically enough for our purposes (0600 file)."""
+    path = Path(path) if path else OUTBOX
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, 'a') as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+def update_outbox(request_id, status, error='', path=None):
+    """Rewrite the outbox, updating the entry with this request id in place.
+
+    Entries are never deleted; legacy entries pass through byte-for-byte.
     """
-    result = run(['xdotool', 'search', '--onlyvisible', '--name', 'squid-os'])
-    candidates = []
-    for wid in result.stdout.split():
-        cls = run(['xprop', '-id', wid, 'WM_CLASS']).stdout.lower()
-        if 'gnome-terminal' in cls:
-            candidates.append(wid)
-    if len(candidates) != 1:
-        raise RuntimeError(f'Expected one visible Squid terminal; found {len(candidates)}')
-    wid = candidates[0]
-    result = run(['xdotool', 'type', '--window', wid, '--delay', '1', '--file', '-'], input=text)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip())
-    result = run(['xdotool', 'key', '--window', wid, 'Return'])
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip())
-    return wid
+    path = Path(path) if path else OUTBOX
+    lines = []
+    if path.exists():
+        lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    updated = False
+    out = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            out.append(line)
+            continue
+        if isinstance(entry, dict) and entry.get('request_id') == request_id \
+                and not updated:
+            entry['status'] = status
+            entry['error'] = error
+            entry['updated_at'] = time.time()
+            updated = True
+        out.append(json.dumps(entry, ensure_ascii=False))
+    lines = out
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        for line in lines:
+            f.write(line + '\n')
+    return updated
+
+
+class DeliveryController:
+    """Capture-to-queue state machine, testable without GTK or a live TUI.
+
+    Callbacks (all optional): on_state(label), on_close(), log(msg).
+    All work happens synchronously where called (the sponge runs it in a
+    worker thread); nothing here touches the UI thread directly.
+    """
+    MAX_ATTEMPTS = 3
+    NO_SPEECH_EXIT = 4
+
+    def __init__(self, stop_hex=None, client=None, outbox_path=None,
+                 mode_check=None, on_state=None, on_close=None, log=None):
+        self.stop_hex = stop_hex or self._default_stop_hex
+        self.client = client or squid_client
+        self.outbox_path = Path(outbox_path) if outbox_path else OUTBOX
+        self.mode_check = mode_check or squid_mode
+        self.on_state = on_state or (lambda _label: None)
+        self.on_close = on_close or (lambda: None)
+        self.log = log or (lambda msg: print(msg, flush=True))
+        self.last_session = None
+
+    # -- hex capture -----------------------------------------------------
+    @staticmethod
+    def _default_stop_hex():
+        r = run(['hex', 'dictation', 'stop', '--print'])
+        return r.returncode, r.stdout, r.stderr.strip()
+
+    # -- outbox helpers ----------------------------------------------------
+    def _entry(self, request_id, text, status, error=''):
+        return {'timestamp': time.time(), 'request_id': request_id,
+                'text': text, 'status': status, 'error': error}
+
+    def _persist(self, request_id, text, status, error=''):
+        append_outbox(self._entry(request_id, text, status, error),
+                      self.outbox_path)
+
+    def _update(self, request_id, status, error=''):
+        update_outbox(request_id, status, error, self.outbox_path)
+
+    # -- delivery pipeline ---------------------------------------------------
+    def deliver(self, text):
+        """Deliver one finished transcript. Returns the final badge label."""
+        text = text.rstrip('\n')
+        if not text.strip():
+            self.on_close()
+            return 'idle'
+        request_id = str(uuidlib.uuid4())
+        # Persist BEFORE any send so a crash can never lose the capture.
+        self._persist(request_id, text, 'sending')
+
+        # Resolve the target instance explicitly — never guess between live
+        # TUIs. Single -> auto-target; multiple -> visible ambiguous
+        # rejection, no send; zero -> keep legacy behavior (send attempt
+        # surfaces the failure as before).
+        instances = self.client.find_instances()
+        outcome, instance = self.client.resolve_instance(instances)
+        if outcome == self.client.DISCOVER_AMBIGUOUS:
+            reason = 'ambiguous_target'
+            error = ('multiple live TUI instances; select an instance '
+                     'explicitly to deliver this transcript')
+            self._update(request_id, f'rejected:{reason}', error)
+            self.log(f'{request_id}: {error}')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
+        if outcome != self.client.DISCOVER_OK:
+            instance = None  # no live TUI: let the send attempt surface it
+
+        self.on_state('Sending…')
+
+        session = self.client.current_session(instance=instance,
+                                              timeout=self.client.DEFAULT_TIMEOUT)
+        if session:
+            self.last_session = session
+
+        reply = None
+        code = self.client.UNCERTAIN
+        for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            code, reply, error = self.client.send(
+                text, request_id=request_id, when='step',
+                session=self.last_session, instance=instance)
+            if code == self.client.OK:
+                break
+            if code == self.client.REJECTED:
+                break
+            if attempt < self.MAX_ATTEMPTS:
+                self.log(f'Send uncertain (attempt {attempt}): {error}; '
+                         f'retrying with same id {request_id}')
+        if code != self.client.OK and code != self.client.REJECTED:
+            # Uncertain only: the gateway may have admitted, so query the
+            # receipt before giving up. A permanent rejection is final —
+            # querying it could resurrect a discarded entry as accepted.
+            code, reply, error = self.client.status(request_id=request_id,
+                                                    instance=instance)
+        return self._finalize(request_id, text, code, reply)
+
+    def _finalize(self, request_id, text, code, reply):
+        reply = reply if isinstance(reply, dict) else {}
+        status_value = reply.get('status')
+        if code == self.client.OK and status_value in ('accepted', 'pending',
+                                                       'injected', 'paused'):
+            label = {'accepted': 'Queued', 'pending': 'Queued',
+                     'injected': 'Submitted', 'paused': 'Queued'}.get(
+                status_value, 'Queued')
+            detail = ''
+            if status_value == 'paused':
+                detail = 'queue paused'
+            self._update(request_id, label.lower(), detail)
+            self.log(f'{request_id}: {status_value} (session '
+                     f'{reply.get("session_id", "?")})')
+            self.on_state(label)
+            self.on_close()
+            return label
+        if code == self.client.REJECTED:
+            reason = reply.get('code') or (reply.get('message') or '').strip() \
+                or 'rejected'
+            reason = re.sub(r'\s+', ' ', reason)[:80]
+            self._update(request_id, f'rejected:{reason}', '')
+            self.log(f'{request_id}: permanent rejection: {reason}')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
+        # Uncertain after retries AND receipt query: keep visible, no replay.
+        self._update(request_id, 'uncertain', 'no confirmed receipt')
+        self.log(f'{request_id}: no confirmed receipt; kept in outbox for review')
+        self.on_state('Failed: no receipt')
+        self.on_close()
+        return 'failed'
+
+    # -- full capture lifecycle ---------------------------------------------
+    def finish_capture(self):
+        """Stop Hex, then deliver the transcript if we still should."""
+        self.on_state('Transcribing…')
+        try:
+            rc, stdout, stderr = self.stop_hex()
+        except Exception as exc:
+            self.log('Hex stop failed: ' + str(exc))
+            self.on_state('Failed: stop error')
+            self.on_close()
+            return 'failed'
+        if rc == self.NO_SPEECH_EXIT:
+            # No speech: close quietly, no outbox entry.
+            self.log('No speech captured; closing')
+            self.on_close()
+            return 'idle'
+        if rc != 0:
+            self.log('Hex stop failed: ' + (stderr or f'exit {rc}'))
+            self.on_state('Failed: stop error')
+            self.on_close()
+            return 'failed'
+        text = stdout
+        if not text.strip():
+            self.log('Empty transcript; closing')
+            self.on_close()
+            return 'idle'
+        # Mode may have changed while we recorded: don't deliver silently.
+        if not self.mode_check():
+            # Nothing was persisted yet (we persist inside deliver()), so just
+            # record the capture for manual review and do not send it.
+            request_id = str(uuidlib.uuid4())
+            self._persist(request_id, text.rstrip('\n'), 'mode-changed',
+                          'mode left squid during capture; not delivered')
+            self.log('Mode changed during capture; keeping transcript, not delivering')
+            self.on_state('Failed: mode changed')
+            self.on_close()
+            return 'failed'
+        return self.deliver(text)
+
+
+def _lazy_gi():
+    """Import GTK/Xlib only at runtime so the module stays importable in
+    headless/CI environments (tests exercise DeliveryController instead)."""
+    import gi
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+    from Xlib import display, XK
+    return Gtk, Gdk, GdkPixbuf, GLib, display, XK
 
 
 class Sponge:
     def __init__(self):
-        self.x = display.Display()
+        Gtk, Gdk, GdkPixbuf, GLib, xdisplay, XK = _lazy_gi()
+        self.Gtk, self.Gdk, self.GLib = Gtk, Gdk, GLib
+        self.x = xdisplay.Display()
         self.codes = {n: self.x.keysym_to_keycode(XK.string_to_keysym(n))
                       for n in ('Control_L', 'Control_R', 'Shift_L', 'Shift_R', 'space')}
         self.state = 'idle'
@@ -67,6 +275,11 @@ class Sponge:
         self.audio_level = 0.0
         self.ripples = []
         self.last_ripple = 0.0
+        self.delivery = DeliveryController(
+            on_state=lambda label: self.GLib.idle_add(
+                lambda: (self.label.set_text(label), False)[1]),
+            on_close=lambda: self.GLib.idle_add(self.close),
+            log=lambda msg: print(msg, flush=True))
         self.win = Gtk.Window(title='Hex Sponge')
         self.win.set_decorated(False)
         self.win.set_resizable(False)
@@ -104,11 +317,11 @@ class Sponge:
         self.win.connect('delete-event', lambda *_: True)
         GLib.timeout_add(20, self.poll)
         GLib.timeout_add(33, self.animate)
-        print('Ready: SQUID mode / Ctrl+Shift+Space / Hex stop --print / no focus changes', flush=True)
+        print('Ready: SQUID mode / Ctrl+Shift+Space / Hex stop --print / '
+              'acknowledged queue delivery / no focus changes', flush=True)
 
     def draw_card(self, widget, cr):
         import cairo
-        import math
         width, height = widget.get_allocated_width(), widget.get_allocated_height()
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
@@ -154,6 +367,7 @@ class Sponge:
             if settings.get('microphone') is not None:
                 print('Voice glow unavailable: Hex uses a custom microphone', flush=True)
                 return
+            gi = __import__('gi')
             gi.require_version('Gst', '1.0')
             from gi.repository import Gst
             Gst.init(None)
@@ -201,6 +415,8 @@ class Sponge:
         return True
 
     def command(self, action, callback):
+        import threading
+
         def worker():
             try:
                 cmd = ['hex', 'dictation', action]
@@ -211,7 +427,7 @@ class Sponge:
                 detail = r.stdout if ok and action == 'stop' else r.stderr.strip()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 ok, detail = False, str(exc)
-            GLib.idle_add(callback, ok, detail)
+            self.GLib.idle_add(callback, ok, detail)
         threading.Thread(target=worker, daemon=True).start()
 
     def poll(self):
@@ -234,7 +450,7 @@ class Sponge:
         self.state = 'starting'
         self.label.set_text('Listening')
         self.win.show_all()
-        d = Gdk.Display.get_default()
+        d = self.Gdk.Display.get_default()
         screen = self.win.get_screen()
         # Select the built-in panel, not the external primary display.
         panel = next((i for i in range(screen.get_n_monitors())
@@ -260,27 +476,35 @@ class Sponge:
         return False
 
     def stopped(self, ok, detail):
-        text = detail.rstrip('\n')
-        if not ok or not text:
+        # Stop already ran in the key-poll worker; hand the transcript to the
+        # delivery controller on its own worker thread (UI stays responsive).
+        import threading
+        if not ok:
             print('No transcript / stop failed: ' + detail, flush=True)
+            self.close()
+            return False
+        text = detail
+        if not text.strip():
+            print('Empty transcript', flush=True)
             self.close()
             return False
         self.state = 'delivering'
         self.label.set_text('Sending…')
+
         def worker():
-            status, error = 'x-events-sent', ''
-            try:
-                wid = deliver(text)
-                print('Targeted text + Enter sent to window ' + wid, flush=True)
-            except Exception as exc:
-                status, error = 'pending-squid-delivery', str(exc)
-                print('Delivery failed: ' + error, flush=True)
-            OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(OUTBOX, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, 'a') as f:
-                f.write(json.dumps({'timestamp': time.time(), 'text': text,
-                                    'status': status, 'error': error}, ensure_ascii=False) + '\n')
-            GLib.idle_add(self.close)
+            # Re-check mode after stop: if it left squid mid-capture, record
+            # the entry as mode-changed and do not send it.
+            if not squid_mode():
+                request_id = str(uuidlib.uuid4())
+                self.delivery._persist(request_id, text.rstrip('\n'),
+                                       'mode-changed',
+                                       'mode left squid during capture; not delivered')
+                print('Mode changed during capture; keeping transcript, not delivering',
+                      flush=True)
+                self.GLib.idle_add(lambda: (self.label.set_text('Failed: mode changed'),
+                                            self.close())[1])
+                return
+            self.delivery.deliver(text)
         threading.Thread(target=worker, daemon=True).start()
         return False
 

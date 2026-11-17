@@ -3,6 +3,7 @@
 # Installs the hex-enter stack:
 #   • hex_enter.py      — ENTER-mode daemon (fires Enter after dictation)
 #   • hex_sponge.py     — SQUID-mode sponge (soaks Hex's paste, delivers to Squid-OS)
+#   • squid_client.py   — input-gateway client used by the sponge (discovery/send/receipts)
 #   • hex_enter_tray.py — top-bar tray icon (OFF / ENTER / SQUID modes)
 # Self-contained: safe to run standalone or called from install-hex-stack.sh.
 # Idempotent — re-run anytime to update.
@@ -23,6 +24,7 @@ echo "→ Installing hex-enter (daemon + sponge + tray icon)..."
 # Deploy scripts
 install -Dm755 "$SCRIPT_DIR/hex_enter.py"      "$HOME/.local/bin/hex_enter.py"
 install -Dm755 "$SCRIPT_DIR/hex_sponge.py"     "$HOME/.local/bin/hex_sponge.py"
+install -Dm644 "$SCRIPT_DIR/squid_client.py"   "$HOME/.local/bin/squid_client.py"
 install -Dm755 "$SCRIPT_DIR/hex_enter_tray.py" "$HOME/.local/bin/hex_enter_tray.py"
 
 # Icons ship next to the scripts (absolute-path lookup — no theme system involved)

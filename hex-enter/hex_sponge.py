@@ -581,4 +581,4 @@ class Sponge:
 
 if __name__ == '__main__':
     app = Sponge()
-    Gtk.main()
+    app.Gtk.main()

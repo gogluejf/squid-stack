@@ -1,4 +1,4 @@
-# tts-sst
+# stt-tts
 
 Local voice stack — **STT** (speech-to-text) and **TTS** (text-to-speech). No cloud, no API keys — everything runs on this machine.
 

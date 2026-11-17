@@ -1,31 +1,56 @@
 #!/usr/bin/env python3
-"""hex-enter: fire a real Enter key when Hex completes a dictation.
+"""hex-enter: fire a real Enter key when Hex completes a dictation (ENTER mode).
 
-Watches Hex's process.log for "completed Linux dictation job" (written the
-instant Hex finishes pasting) and injects a physical Enter via ydotool.
+Watches Hex's history.json (~/.local/share/hex/history.json) and reacts to
+every NEW entry (tracked by its id — no log parsing, gives us the text).
 
-State:
-  enabled  → ~/.config/hex-enter/enabled   (file exists = ON)
-  delay    → ~/.config/hex-enter/delay_ms  (int, default 400)
+Modes (file ~/.config/hex-enter/mode):
+  off    → do nothing
+  enter  → press Enter in the focused window after a short delay
+  squid  → owned by hex-sponge (soaks Hex's paste, delivers to Squid-OS);
+           this daemon ignores entries while in squid mode
 
-Toggle without restart:
-  touch/rm the enabled file, or: hex-enter-toggle on|off|status
+Every reaction is appended to ~/.local/state/hex-enter/captures.log.
+
+Back-compat: if mode file is missing but the old enabled file exists → "enter".
 """
+import json
 import os
 import subprocess
 import time
+from datetime import datetime
 
 HOME = os.path.expanduser("~")
-LOG = os.path.join(HOME, ".local/share/hex/logs/process.log")
-STATE_DIR = os.path.join(HOME, ".config/hex-enter")
-ENABLED = os.path.join(STATE_DIR, "enabled")
+HISTORY = os.path.join(HOME, ".local/share/hex/history.json")
+STATE_DIR = os.path.join(HOME, ".config", "hex-enter")
+RUN_DIR = os.path.join(HOME, ".local", "state", "hex-enter")
+MODE_FILE = os.path.join(STATE_DIR, "mode")
+ENABLED_LEGACY = os.path.join(STATE_DIR, "enabled")
 DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
-TRIGGER = "completed Linux dictation job"
-DEFAULT_DELAY_MS = 400
+CAPTURES = os.path.join(RUN_DIR, "captures.log")
+DEFAULT_DELAY_MS = 200
 
 
-def is_enabled() -> bool:
-    return os.path.exists(ENABLED)
+def get_mode() -> str:
+    try:
+        m = open(MODE_FILE).read().strip().lower()
+        if m in ("off", "enter", "squid"):
+            return m
+    except OSError:
+        pass
+    return "enter" if os.path.exists(ENABLED_LEGACY) else "off"
+
+
+def set_mode(m: str) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(MODE_FILE, "w") as f:
+        f.write(m)
+    # keep legacy file in sync so old tooling keeps working
+    if m == "off":
+        if os.path.exists(ENABLED_LEGACY):
+            os.remove(ENABLED_LEGACY)
+    else:
+        open(ENABLED_LEGACY, "a").close()
 
 
 def delay_s() -> float:
@@ -36,43 +61,80 @@ def delay_s() -> float:
         return DEFAULT_DELAY_MS / 1000.0
 
 
-def press_enter() -> None:
-    # ydotool key 28 = Return (Wayland). Fallback to xdotool on X11 setups.
-    # NOTE: subprocess.run raises FileNotFoundError when the binary is absent
-    # (it does NOT return rc!=0) — must catch or the watch loop dies.
+def _x() -> list:
+    """Base xdotool command (display env is inherited from the user session)."""
+    return ["xdotool"]
+
+
+def press_enter() -> bool:
     try:
-        r = subprocess.run(["ydotool", "key", "28"], capture_output=True)
-        if r.returncode == 0:
-            return
+        r = subprocess.run(_x() + ["key", "Return"], capture_output=True)
+        if r.returncode != 0:
+            print(f"hex-enter: Enter failed rc={r.returncode}: {r.stderr.decode(errors='replace').strip()}", flush=True)
+            return False
+        return True
     except FileNotFoundError:
-        pass
+        print("hex-enter: xdotool not installed — cannot fire Enter", flush=True)
+        return False
+
+
+def log_capture(mode: str, app: str, text: str, ok: bool) -> None:
+    os.makedirs(RUN_DIR, exist_ok=True)
+    ts = datetime.now().isoformat(timespec="seconds")
+    with open(CAPTURES, "a") as f:
+        f.write(f"{ts} | {mode} | {'ok' if ok else 'FAIL'} | {app} | {text}\n")
+
+
+def read_new_entries():
+    """Return (new_entries, last_id) since last call, tracked by id."""
+    state_file = os.path.join(RUN_DIR, "last_id")
     try:
-        subprocess.run(["xdotool", "key", "Return"], check=True, capture_output=True)
-    except (FileNotFoundError, subprocess.CalledProcessError) as e:
-        print(f"hex-enter: Enter injection failed: {e}", flush=True)
+        last_id = int(open(state_file).read().strip())
+    except (OSError, ValueError):
+        last_id = 0
+    try:
+        with open(HISTORY) as f:
+            data = json.load(f)
+        entries = data.get("entries", [])
+    except (OSError, ValueError):
+        return [], last_id
+    fresh = [e for e in entries if isinstance(e, dict) and e.get("id", 0) > last_id]
+    if fresh:
+        new_last = max(e["id"] for e in fresh)
+        os.makedirs(RUN_DIR, exist_ok=True)
+        with open(state_file, "w") as f:
+            f.write(str(new_last))
+        last_id = new_last
+    return sorted(fresh, key=lambda e: e["id"]), last_id
 
 
 def main() -> None:
     os.makedirs(STATE_DIR, exist_ok=True)
-    if not is_enabled():
-        # start disabled by default; enable with: touch ~/.config/hex-enter/enabled
-        open(ENABLED, "w").close()
-    print(f"hex-enter watching {LOG} (enabled={is_enabled()})", flush=True)
+    os.makedirs(RUN_DIR, exist_ok=True)
+    # First run: remember current ids without reacting to old history
+    primed = os.path.exists(os.path.join(RUN_DIR, "last_id"))
+    if not primed:
+        _, last = read_new_entries()
+        print(f"hex-enter primed at history id={last} (mode={get_mode()})", flush=True)
 
-    with open(LOG, errors="replace") as f:
-        f.seek(0, 2)  # only react to NEW completions, not history
-        while True:
-            line = f.readline()
-            if not line:
-                time.sleep(0.05)
+    print(f"hex-enter watching {HISTORY} (mode={get_mode()})", flush=True)
+    while True:
+        mode_now = get_mode()
+        fresh, _ = read_new_entries()
+        for e in fresh:
+            text = e.get("final_text") or e.get("raw_text") or ""
+            app = e.get("application", "?")
+            if mode_now == "off":
                 continue
-            if TRIGGER not in line:
+            if mode_now == "squid":
+                # hex-sponge owns squid mode (it saw the hotkey and delivered)
                 continue
-            if not is_enabled():
-                continue
+            # enter mode
             time.sleep(delay_s())
-            press_enter()
-            print(line.strip() + " -> Enter fired", flush=True)
+            ok = press_enter()
+            log_capture("enter", app, text, ok)
+            print(f"hex-enter: [enter] {text[:60]!r} -> {'fired' if ok else 'FAILED'}", flush=True)
+        time.sleep(0.1)
 
 
 if __name__ == "__main__":

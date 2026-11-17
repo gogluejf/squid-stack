@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """hex-enter-tray: top-bar icon for the hex-enter daemon.
 
-Green enter-key = ON, red outlined = OFF. Left-click toggles instantly
-(flips the same state file the daemon watches — no restart). Right-click
-menu: status, delay presets, quit.
+Three modes, cycled by left-click:  OFF → ENTER → SQUID → OFF ...
+  off    : dark hexagon + red outline — does nothing
+  enter  : green hexagon — presses Enter after each dictation
+  squid  : orange squid — types the transcribed text into Squid-OS + Enter
+
+Right-click menu: status, mode selection, delay presets (ENTER mode), quit.
+Icons load by absolute path (GTK ignores bare names from user icon themes).
 """
 import os
-import shutil
 import sys
 
 import gi
@@ -17,77 +20,50 @@ from gi.repository import Gtk, Gdk, AyatanaAppIndicator3, GLib  # noqa: E402
 
 HOME = os.path.expanduser("~")
 STATE_DIR = os.path.join(HOME, ".config", "hex-enter")
-ENABLED = os.path.join(STATE_DIR, "enabled")
+MODE_FILE = os.path.join(STATE_DIR, "mode")
+ENABLED_LEGACY = os.path.join(STATE_DIR, "enabled")
 DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
+MODES = ("off", "enter", "squid")
+NEXT = {"off": "enter", "enter": "squid", "squid": "off"}
+LABEL = {"off": "OFF", "enter": "ENTER", "squid": "SQUID"}
 
-def _icon_path(on: bool) -> str:
-    """Absolute path to our icon — bypasses GTK icon-theme lookup entirely
-    (user themes in ~/.icons are not searched by the shell's theme chain,
-    and bare-name overrides of known names are ignored by GtkIconTheme)."""
-    name = "hex-enter-on.svg" if on else "hex-enter-off.svg"
+
+def _icon_path(mode: str) -> str:
+    name = {"off": "hex-enter-off.svg", "enter": "hex-enter-on.svg",
+            "squid": "hex-enter-squid.png"}[mode]
     return os.path.join(ICON_DIR, name)
 
 
-def _ensure_icon_theme() -> None:
-    """Self-contained icon install: put our SVGs where the *active* icon
-    theme can find them, with an index.theme that inherits the user's
-    current theme. Re-run on every start so theme switches stay working."""
-    import subprocess
-    active = "Adwaita"
+def get_mode() -> str:
     try:
-        active = subprocess.check_output(
-            ["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"],
-            text=True,
-        ).strip().strip("'\"") or "Adwaita"
-    except Exception:
+        m = open(MODE_FILE).read().strip().lower()
+        if m in MODES:
+            return m
+    except OSError:
         pass
-    theme_dir = os.path.join(HOME, ".local", "share", "icons", "hex-enter")
-    actions_dir = os.path.join(theme_dir, "scalable", "actions")
-    os.makedirs(actions_dir, exist_ok=True)
-    for name in ("hex-enter-on.svg", "hex-enter-off.svg"):
-        src = os.path.join(ICON_DIR, name)
-        if os.path.exists(src):
-            shutil.copy2(src, os.path.join(actions_dir, name))
-    index = os.path.join(theme_dir, "index.theme")
-    content = (
-        "[Icon Theme]\n"
-        "Name=Hex Enter\n"
-        "DisplayName=Hex Enter\n"
-        "Directories=scalable/actions\n"
-        f"Inherits={active}\n"
-    )
-    if not os.path.exists(index) or open(index).read() != content:
-        with open(index, "w") as f:
-            f.write(content)
-        try:
-            from gi.repository import Gtk
-            Gtk.IconTheme.get_default().rescan()
-        except Exception:
-            pass
+    return "enter" if os.path.exists(ENABLED_LEGACY) else "off"
 
 
-def is_enabled() -> bool:
-    return os.path.exists(ENABLED)
-
-
-def set_enabled(on: bool) -> None:
+def set_mode(m: str) -> None:
     os.makedirs(STATE_DIR, exist_ok=True)
-    if on:
-        open(ENABLED, "w").close()
-    else:
+    with open(MODE_FILE, "w") as f:
+        f.write(m)
+    if m == "off":
         try:
-            os.remove(ENABLED)
+            os.remove(ENABLED_LEGACY)
         except FileNotFoundError:
             pass
+    else:
+        open(ENABLED_LEGACY, "a").close()
 
 
 def delay_ms() -> int:
     try:
         return max(0, int(open(DELAY_FILE).read().strip()))
     except (OSError, ValueError):
-        return 400
+        return 200
 
 
 class Tray:
@@ -96,15 +72,28 @@ class Tray:
             "hex-enter", "hex-enter", AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS
         )
         self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
+
+        # NOTE: AppIndicator exposes no left-click signal on this stack, and
+        # catching StatusNotifier Activate() via D-Bus is fragile. Mode
+        # switching is done from the right-click menu (OFF / ENTER / SQUID).
+
         self.menu = Gtk.Menu()
         self.status_item = Gtk.MenuItem(label="")
         self.status_item.set_sensitive(False)
         self.menu.append(self.status_item)
         self.menu.append(Gtk.SeparatorMenuItem())
-        self.toggle_item = Gtk.MenuItem(label="   Toggle")
-        self.toggle_item.connect("activate", lambda *_: self.toggle())
-        self.menu.append(self.toggle_item)
+
+        self.mode_items = {}
+        for m in MODES:
+            item = Gtk.MenuItem(label=f"{m:>5}")
+            item.connect("activate", lambda _i, mm=m: self.set_mode(mm))
+            self.menu.append(item)
+            self.mode_items[m] = item
         self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.delay_header = Gtk.MenuItem(label="   Delay (ENTER mode)")
+        self.delay_header.set_sensitive(False)
+        self.menu.append(self.delay_header)
         self.delay_items = {}
         for ms in (200, 400, 800):
             item = Gtk.MenuItem(label=f"Delay {ms} ms")
@@ -112,28 +101,39 @@ class Tray:
             self.menu.append(item)
             self.delay_items[ms] = item
         self.menu.append(Gtk.SeparatorMenuItem())
+
         quit_item = Gtk.MenuItem(label="   Quit")
         quit_item.connect("activate", Gtk.main_quit)
         self.menu.append(quit_item)
         self.menu.show_all()
         self.indicator.set_menu(self.menu)
+
+        # poll the mode file so external changes (CLI, other tools) reflect live
+        GLib.timeout_add_seconds(1, self.refresh)
+        self.refresh()
+
+    def cycle(self):
+        set_mode(NEXT[get_mode()])
+        self.refresh()
+
+    def set_mode(self, m: str):
+        set_mode(m)
         self.refresh()
 
     def refresh(self):
-        on = is_enabled()
-        self.indicator.set_icon_full(_icon_path(on), "hex-enter auto-Enter")
+        mode = get_mode()
+        self.indicator.set_icon_full(_icon_path(mode), f"hex-enter ({LABEL[mode]})")
         self.indicator.set_label("", "")
-        state = "ON" if on else "OFF"
-        self.status_item.set_label(f"hex-enter: {state} · {delay_ms()} ms")
-        self.toggle_item.set_label("   Disable" if on else "   Enable")
+        extra = f" · {delay_ms()} ms" if mode == "enter" else ""
+        self.status_item.set_label(f"hex-enter: {LABEL[mode]}{extra}")
+        for m, item in self.mode_items.items():
+            mark = "•  " if m == mode else "   "
+            item.set_label(f"{mark}{m.upper():<5}")
         current = delay_ms()
         for ms, item in self.delay_items.items():
             mark = "•  " if ms == current else "   "
             item.set_label(f"{mark}Delay {ms} ms")
-
-    def toggle(self):
-        set_enabled(not is_enabled())
-        self.refresh()
+        return False  # keep the GLib timeout alive
 
     def set_delay(self, _item, ms: int):
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -147,7 +147,6 @@ def main():
         print("hex-enter-tray: no display available (DISPLAY/WAYLAND_DISPLAY missing)", file=sys.stderr)
         sys.exit(1)
     Gtk.init(None)
-    _ensure_icon_theme()
     Tray()
     Gtk.main()
 

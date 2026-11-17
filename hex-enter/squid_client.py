@@ -81,15 +81,22 @@ def runtime_dir():
 
 
 def _parse_reply(stdout):
-    """Parse the JSON reply from CLI stdout; None when absent/malformed."""
+    """Parse the JSON reply from CLI stdout; None when absent/malformed.
+
+    The CLI pretty-prints receipts across many lines, so parse the whole
+    payload (falling back to the last line for any trailing non-JSON noise).
+    """
     text = (stdout or '').strip()
     if not text:
         return None
-    try:
-        data = json.loads(text.splitlines()[-1])
-    except (json.JSONDecodeError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    for candidate in (text, text.splitlines()[-1]):
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def _run_cli(args, stdin_text=None, timeout=DEFAULT_TIMEOUT):

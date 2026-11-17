@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // OpenCode → local Ollama: no cloud, no API keys.
+  // Deployed to: ~/.config/opencode/opencode.jsonc (idempotent, only if absent)
+  "model": "ollama/qwen3:1.7b",
+  "providers": {
+    "ollama": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:11434/v1"
+      }
+    }
+  }
+}

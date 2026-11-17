@@ -8,7 +8,7 @@ Speak → text appears at your cursor.
 
 | Piece | Role | Model |
 |-------|------|-------|
-| **Hex** (anomalyco) | Voice dictation app — captures audio, transcribes, pastes text | Parakeet v3 (EN/FR, ~274 MB–1 GB, Vulkan iGPU or CPU) |
+| **Hex** (anomalyco) | Voice dictation app — captures audio, transcribes, pastes text | Parakeet v3 (25 EU languages, ~739 MB, Vulkan iGPU or CPU) |
 | **OpenCode V2** (anomalyco) | LLM service Hex talks to for context-aware correction | — |
 | **Ollama** | Local runtime serving the correction LLM to OpenCode | qwen3:1.7b (~1.2 GB, CPU) |
 
@@ -47,7 +47,7 @@ Languages: EN, FR, DE, PT, IT, ES, NL (+ more planned). Voices catalog on Huggin
 
 | Model | Direction | Size | Runs on | Job |
 |-------|-----------|------|---------|-----|
-| **Parakeet v3 (Unified)** | STT | ~274 MB–1 GB | iGPU via Vulkan (CPU fallback) | Speech-to-text, EN+FR, streams live |
+| **Parakeet v3** (25 European languages) | ~739 MB | iGPU via Vulkan (CPU fallback) | Speech-to-text, EN+FR auto-detected per utterance, streams live. NOT "Unified English" (that one is EN-only) |
 | **qwen3:1.7b** (Ollama) | STT | ~1.2 GB | CPU | LLM correction of transcripts |
 | **Pocket TTS** (default / 2M–85M) | TTS | ~0.1–0.5 GB | CPU only (2 cores) | Text-to-speech, 7+ languages, voice cloning |
 
@@ -69,6 +69,13 @@ uvx pocket-tts generate     # TTS — nothing to install, uv handles it
 ```
 
 Then manually in Hex: set shortcut (hold Alt), language, add vocabulary terms.
+
+## Links
+
+- **Hex:** https://github.com/anomalyco/hex (local voice dictation, by anomalyco)
+- **OpenCode:** https://github.com/anomalyco/opencode
+- **Ollama:** https://ollama.com · model: `qwen3:1.7b`
+- **Pocket TTS:** https://github.com/kyutai-labs/pocket-tts · blog: kyutai.org/blog/2026-05-04-pocket-tts-multilingual
 
 ## Notes
 

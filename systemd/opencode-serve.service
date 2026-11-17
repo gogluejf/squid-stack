@@ -1,0 +1,30 @@
+# OpenCode service — systemd user unit
+#
+# Deploys to: ~/.config/systemd/user/opencode-serve.service
+# Why systemd (not .desktop autostart): OpenCode is a headless server that Hex
+# depends on for the LLM correction pass. It must restart if it crashes and
+# log somewhere useful — server semantics, per-user scope, no root needed.
+#
+# Deploy (idempotent):
+#   install -Dm644 opencode-serve.service ~/.config/systemd/user/opencode-serve.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now opencode-serve
+#
+# Survive logout / start at first login without a GUI session:
+#   loginctl enable-linger $USER
+#
+# Ops:
+#   systemctl --user status opencode-serve
+#   journalctl --user -u opencode-serve -n 50
+
+[Unit]
+Description=OpenCode service (Hex dictation correction)
+After=network.target
+
+[Service]
+ExecStart=%h/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 4096
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

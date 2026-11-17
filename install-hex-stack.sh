@@ -15,6 +15,8 @@ info()  { echo -e "${GREEN}✓${NC} $*"; }
 warn()  { echo -e "${YELLOW}⚠${NC} $*"; }
 fail()  { echo -e "${RED}✗${NC} $*" >&2; exit 1; }
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 echo "═══════════════════════════════════════════"
 echo "  Hex + OpenCode + Ollama — one-shot setup"
 echo "═══════════════════════════════════════════"
@@ -36,6 +38,33 @@ if ! pgrep -x ollama &>/dev/null; then
         (ollama serve &>/dev/null &) 
     sleep 2
     info "Ollama running"
+fi
+
+# ─── 1b. Enable Ollama iGPU (Vulkan) via systemd drop-in ────────────────────
+# Ollama drops integrated GPUs by default; this opts in so qwen3 runs on the iGPU.
+# Template: systemd/ollama-igpu.conf in this project. Idempotent: skips if unchanged.
+OLLAMA_UNIT_SRC="$SCRIPT_DIR/systemd/ollama-igpu.conf"
+OLLAMA_UNIT_DST="/etc/systemd/system/ollama.service.d/igpu.conf"
+
+if [ ! -f "$OLLAMA_UNIT_SRC" ]; then
+    warn "Ollama drop-in template not found at $OLLAMA_UNIT_SRC — skipping iGPU enable"
+else
+    if [ ! -f "$OLLAMA_UNIT_DST" ] || ! diff -q "$OLLAMA_UNIT_SRC" "$OLLAMA_UNIT_DST" >/dev/null 2>&1; then
+        if sudo -n true 2>/dev/null; then
+            sudo mkdir -p /etc/systemd/system/ollama.service.d
+            sudo install -Dm644 "$OLLAMA_UNIT_SRC" "$OLLAMA_UNIT_DST"
+            sudo systemctl daemon-reload
+            sudo systemctl restart ollama
+            info "Ollama iGPU drop-in deployed + restarted"
+        else
+            warn "Sudo needed to deploy Ollama iGPU drop-in. Run manually:"
+            echo "       sudo mkdir -p /etc/systemd/system/ollama.service.d"
+            echo "       sudo install -Dm644 $OLLAMA_UNIT_SRC $OLLAMA_UNIT_DST"
+            echo "       sudo systemctl daemon-reload && sudo systemctl restart ollama"
+        fi
+    else
+        info "Ollama iGPU drop-in already deployed (up to date)"
+    fi
 fi
 
 # ─── 2. Pull Qwen3 1.7B ─────────────────────────────────────────────────────
@@ -100,6 +129,41 @@ else
     info "OpenCode config already exists at $OPENCODE_JSONC (leaving as-is)"
 fi
 
+# ─── 4b. Deploy + start OpenCode as a systemd user service ──────────────────
+# Hex needs OpenCode RUNNING for the LLM correction pass; config alone isn't enough.
+# Template lives in this project: systemd/opencode-serve.service (idempotent deploy).
+UNIT_SRC="$SCRIPT_DIR/systemd/opencode-serve.service"
+UNIT_DST="$HOME/.config/systemd/user/opencode-serve.service"
+
+if [ ! -f "$UNIT_SRC" ]; then
+    warn "Unit template not found at $UNIT_SRC — skipping OpenCode service deploy"
+else
+    # Only rewrite the unit if it actually changed (don't bounce a running service needlessly)
+    if [ ! -f "$UNIT_DST" ] || ! diff -q "$UNIT_SRC" "$UNIT_DST" >/dev/null 2>&1; then
+        mkdir -p "$HOME/.config/systemd/user"
+        install -Dm644 "$UNIT_SRC" "$UNIT_DST"
+        systemctl --user daemon-reload
+        info "OpenCode unit deployed → $UNIT_DST"
+    else
+        info "OpenCode unit already deployed (up to date)"
+    fi
+
+    if systemctl --user is-active --quiet opencode-serve 2>/dev/null; then
+        info "OpenCode service already running"
+    else
+        echo "→ Enabling + starting OpenCode service..."
+        systemctl --user enable --now opencode-serve 2>/dev/null || \
+            warn "Failed to start opencode-serve — check: journalctl --user -u opencode-serve"
+    fi
+
+    # Linger: keep the user manager (and this service) alive across logout/headless
+    if ! loginctl show-user "$USER" 2>/dev/null | grep -q "^Linger=yes"; then
+        loginctl enable-linger "$USER" 2>/dev/null && \
+            info "Linger enabled (service survives logout)" || \
+            warn "Could not enable linger (needs polkit) — run manually: loginctl enable-linger $USER"
+    fi
+fi
+
 # ─── 5. Hex ─────────────────────────────────────────────────────────────────
 if command -v hex &>/dev/null || [[ -f "$HOME/.local/bin/hex" ]]; then
     info "Hex already installed"
@@ -109,12 +173,22 @@ else
     info "Hex installed"
 fi
 
-# Download the speech model
-echo "→ Downloading Hex speech model (Parakeet v3)..."
-~/.local/bin/hex model install 2>/dev/null || \
-    warn "Model download may need to happen on first Hex launch (GUI)"
+# Download the speech models (both):
+#  - parakeet_v3: 25 European languages, EN+FR auto-detected per utterance (daily driver)
+#  - parakeet_unified_en: English-only, tuned for pure-EN dictation (A/B fallback)
+# Switch between them anytime with: hex model use <name>
+echo "→ Downloading Hex speech models (Parakeet v3 + Unified English)..."
+~/.local/bin/hex model install parakeet_v3 2>/dev/null || \
+    warn "parakeet_v3 download failed — do it in Hex's model picker (Settings → Model)"
+~/.local/bin/hex model install parakeet_unified_en 2>/dev/null || \
+    warn "parakeet_unified_en download failed — do it in Hex's model picker"
 
 # ─── 6. Vulkan check ────────────────────────────────────────────────────────
+if ! command -v vulkaninfo &>/dev/null; then
+    echo "→ Installing vulkan-tools + mesa-utils (GPU diagnostics)..."
+    sudo apt install -y vulkan-tools mesa-utils || \
+        warn "Could not install vulkan-tools/mesa-utils — run: sudo apt install vulkan-tools mesa-utils"
+fi
 if command -v vulkaninfo &>/dev/null; then
     if vulkaninfo --summary 2>/dev/null | grep -q "GPU"; then
         info "Vulkan GPU driver detected"
@@ -144,8 +218,9 @@ cat <<'STEPS'
 
 2. In the Hex window, set your:
    • Shortcut (default: hold Option / Alt)
-   • Language (English or French)
-   • Model (Parakeet v3 should be auto-selected)
+   • Model: **Parakeet v3** is the default (25 EU languages, EN+FR auto-detected).
+     Unified English is also installed for pure-EN dictation — switch anytime:
+     hex model use parakeet_unified_en / hex model use parakeet_v3
 
 3. Add your vocabulary terms (CLI or GUI):
    hex vocabulary add "Squid-OS" --sounds-like "squid os, skwid os"

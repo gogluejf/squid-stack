@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """hex-enter-tray: top-bar icon for the hex-enter daemon.
 
-Three modes, cycled by left-click:  OFF → ENTER → SQUID → OFF ...
+Three modes, selected from the right-click menu:  OFF / ENTER / SQUID
   off    : dark hexagon + red outline — does nothing
   enter  : green hexagon — presses Enter after each dictation
-  squid  : orange squid — types the transcribed text into Squid-OS + Enter
+  squid  : orange squid — sponge delivers the transcript to Squid-OS's queue
 
+Mode state lives in ~/.config/hex-enter/mode (single source of truth; the
+legacy "enabled" file is only kept in sync for old tooling). The mode file
+is polled every second so external changes (CLI, other tools) reflect live.
 Right-click menu: status, mode selection, delay presets (ENTER mode), quit.
 Icons load by absolute path (GTK ignores bare names from user icon themes).
 """
@@ -26,7 +29,6 @@ DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 MODES = ("off", "enter", "squid")
-NEXT = {"off": "enter", "enter": "squid", "squid": "off"}
 LABEL = {"off": "OFF", "enter": "ENTER", "squid": "SQUID"}
 
 
@@ -73,9 +75,9 @@ class Tray:
         )
         self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
 
-        # NOTE: AppIndicator exposes no left-click signal on this stack, and
-        # catching StatusNotifier Activate() via D-Bus is fragile. Mode
-        # switching is done from the right-click menu (OFF / ENTER / SQUID).
+        # NOTE: AppIndicator exposes no reliable left-click signal on this
+        # stack, and catching StatusNotifier Activate() via D-Bus is fragile.
+        # Mode switching is done from the right-click menu (OFF / ENTER / SQUID).
 
         self.menu = Gtk.Menu()
         self.status_item = Gtk.MenuItem(label="")
@@ -108,12 +110,10 @@ class Tray:
         self.menu.show_all()
         self.indicator.set_menu(self.menu)
 
-        # poll the mode file so external changes (CLI, other tools) reflect live
+        # poll the mode file so external changes (CLI, other tools) reflect live.
+        # GLib.timeout_add_seconds keeps firing only while the callback
+        # returns True — returning False here would silently kill the poller.
         GLib.timeout_add_seconds(1, self.refresh)
-        self.refresh()
-
-    def cycle(self):
-        set_mode(NEXT[get_mode()])
         self.refresh()
 
     def set_mode(self, m: str):
@@ -133,7 +133,9 @@ class Tray:
         for ms, item in self.delay_items.items():
             mark = "•  " if ms == current else "   "
             item.set_label(f"{mark}Delay {ms} ms")
-        return False  # keep the GLib timeout alive
+        # True keeps the GLib timeout scheduled; False would stop it after
+        # the first tick (the historical refresh bug).
+        return True
 
     def set_delay(self, _item, ms: int):
         os.makedirs(STATE_DIR, exist_ok=True)

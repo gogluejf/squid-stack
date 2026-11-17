@@ -1,23 +1,45 @@
 #!/usr/bin/env bash
-# hex-enter-toggle — enable/disable/status for the hex-enter daemon (no restart needed)
-# Usage: hex-enter-toggle [on|off|status|delay <ms>]
+# hex-enter-toggle — set/status for the hex-enter mode (no restart needed)
+# Usage: hex-enter-toggle [off|enter|squid|status|delay <ms>]
+#
+# The mode file (~/.config/hex-enter/mode) is the single source of truth;
+# the legacy "enabled" file is kept in sync only so old tooling keeps working.
 set -euo pipefail
 STATE_DIR="$HOME/.config/hex-enter"
-ENABLED="$STATE_DIR/enabled"
+MODE_FILE="$STATE_DIR/mode"
+ENABLED_LEGACY="$STATE_DIR/enabled"
 DELAY_FILE="$STATE_DIR/delay_ms"
 mkdir -p "$STATE_DIR"
 
+sync_legacy() {
+  # off -> no enabled file; enter/squid -> enabled file present
+  if [ "$(cat "$MODE_FILE")" = "off" ]; then
+    rm -f "$ENABLED_LEGACY"
+  else
+    touch "$ENABLED_LEGACY"
+  fi
+}
+
 case "${1:-status}" in
-  on)
-    touch "$ENABLED"
-    echo "hex-enter: ON"
+  off|enter|squid)
+    echo "$1" > "$MODE_FILE"
+    sync_legacy
+    echo "hex-enter: $1"
     ;;
-  off)
-    rm -f "$ENABLED"
-    echo "hex-enter: OFF"
+  on)
+    # Legacy alias: 'on' means ENTER mode (the daemon's default action).
+    echo "enter" > "$MODE_FILE"
+    sync_legacy
+    echo "hex-enter: enter"
     ;;
   status)
-    if [ -f "$ENABLED" ]; then st=ON; else st=OFF; fi
+    if [ -f "$MODE_FILE" ]; then
+      st=$(cat "$MODE_FILE")
+    elif [ -f "$ENABLED_LEGACY" ]; then
+      st="enter (legacy enabled file)"
+    else
+      st="off"
+    fi
     dl=$(cat "$DELAY_FILE" 2>/dev/null || echo 400)
     echo "hex-enter: $st (delay ${dl}ms)"
     ;;
@@ -26,7 +48,7 @@ case "${1:-status}" in
     echo "hex-enter: delay set to ${2}ms (live, no restart)"
     ;;
   *)
-    echo "usage: hex-enter-toggle [on|off|status|delay <ms>]" >&2
+    echo "usage: hex-enter-toggle [off|enter|squid|status|delay <ms>]" >&2
     exit 2
     ;;
 esac

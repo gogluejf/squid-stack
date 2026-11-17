@@ -100,3 +100,108 @@ and transcript in the outbox (`~/.local/state/hex-enter/squid-outbox.jsonl`)
 with a visible error badge. The terminal argv is configurable via the
 `SQUID_OS_TERMINAL` environment variable (shell-style string); the binary
 resolves via `SQUID_OS_BIN` / PATH / the known source build.
+
+## Hex Enter — voice-to-Squid delivery (hex-enter/)
+
+Hold **Ctrl+Shift+Space** to dictate into a floating sponge card; on release
+the transcript is delivered to a running `squid-os` TUI's input queue. This is
+a separate stack from the STT/TTS pieces above — it captures with Hex and
+delivers through the `squid-os input` gateway (never X key events).
+
+### Modes
+
+The top-bar tray icon (right-click menu) and the `hex-enter-toggle` CLI both
+drive a single mode file, `~/.config/hex-enter/mode`:
+
+| Mode | Behaviour |
+|------|-----------|
+| `off`   | Sponge inert — the chord does nothing. |
+| `enter` | Legacy daemon presses **Enter** after each dictation (no Squid delivery). |
+| `squid` | Sponge soaks Hex's paste and delivers the transcript to Squid-OS's queue. |
+
+`hex-enter-toggle [off\|enter\|squid\|status\|delay <ms>]` sets/reads the mode
+without restarting anything. The legacy `enabled` file is kept in sync only so
+old tooling keeps working; the mode file is the source of truth.
+
+### Delivery states
+
+Each capture gets a stable request id and a badge that walks through:
+`Transcribing… → Sending… → Queued` (or a visible `Failed: …`). The outbox
+records the final state per entry:
+
+- `queued` — gateway acknowledged admission (accepted/pending/injected/paused).
+- `rejected:<code>` — permanent rejection (e.g. `queue_full`, `ambiguous_target`,
+  `launch_timeout`, `session_changed`). Never auto-retried.
+- `uncertain` — retries exhausted and no confirmed receipt; kept for review.
+- `mode-changed` — mode left `squid` mid-capture; transcript kept, not sent.
+- Legacy statuses (`x-events-sent`, `pending-squid-delivery`) belong to the old
+  xdotool prototype and pass through the outbox byte-for-byte, untouched.
+
+Uncertain sends retry up to 3× with the **same** id (server-side dedup keeps
+them unique), then query the receipt once before giving up. A permanent
+rejection is final — querying it could resurrect a discarded entry as accepted.
+
+### Outbox location & manual review
+
+Outbox: `~/.local/state/hex-enter/squid-outbox.jsonl` (created `0600`). Entries
+are appended before any send (a crash never loses a capture) and updated in
+place by request id; nothing is ever deleted. **Legacy entries require manual
+review** — they have no stable id/receipt and are never replayed automatically.
+To inspect: `cat ~/.local/state/hex-enter/squid-outbox.jsonl`.
+
+### Environment overrides
+
+- `SQUID_OS_BIN` — explicit path to the `squid-os` binary (else PATH, else the
+  known source build `/home/goglue/src/squid-os/bin/squid-os`).
+- `SQUID_OS_TERMINAL` — shell-style argv prefix for the launch-when-absent
+  terminal (else the first of `x-terminal-emulator`, `gnome-terminal`,
+  `xfce4-terminal`, `konsole`, `xterm` found on PATH).
+- `SQUID_RUNTIME_DIR` — override the runtime dir where `<instance>.sock` files
+  live (default `$XDG_RUNTIME_DIR/squid-os`, fallback `~/.run/squid-os`).
+
+### Install
+
+```sh
+bash hex-enter/install.sh   # dependency checks BEFORE deploy; no sudo; deploys squid_client.py
+```
+
+Checks python3, the `hex` CLI, the `squid-os` binary, and a terminal candidate
+before deploying anything; fails loudly if a hard dependency is missing. It
+deploys the scripts + icons + systemd user units and explicitly restarts the
+services (user-level only — no silent sudo). `python3-xlib` is optional-checked
+with an explicit install command (the script will not run sudo for you).
+
+### Running the tests
+
+```sh
+cd stt-tts && python3 -m unittest discover -s hex-enter -p "test_*.py"
+```
+
+Headless-safe: no paid model calls, no live keystroke injection, no GTK. The
+integration suite drives the real `DeliveryController` + `squid_client` against
+a fake `squid-os` CLI subprocess shim and real Unix sockets in a temp runtime
+dir, covering the capture-to-queue happy path and every error path (uncertain→
+retry→receipt, permanent rejection, ambiguous multi-instance, zero-instance→
+launch→ready→send, launch timeout, session mismatch, outbox persistence/perms).
+
+### Known limitations
+
+- Two live TUI instances → delivery refuses (`ambiguous_target`) rather than
+  guessing a window; pick one explicitly.
+- Launch-when-absent opens a real terminal; readiness is capped at 15 s.
+- Legacy xdotool outbox entries are preserved but never replayed.
+- The sponge needs a graphical session (X11) and `python3-xlib`.
+
+### Manual acceptance checklist (real-TUI items that can't be automated)
+
+Run these by hand against a live `squid-os` TUI; none are covered by the
+automated suite:
+
+- [ ] Editor focus and clipboard are unchanged after a SQUID capture/delivery.
+- [ ] A real TUI receives the message while it is streaming a response.
+- [ ] A real TUI receives the message while it is executing a tool.
+- [ ] Batched captures show correct counters and preserve ordering.
+- [ ] An approval-pending TUI accepts the queued message without dropping it.
+- [ ] With two live instances, delivery refuses visibly (no guessed target).
+- [ ] Restart/retry: a failed capture stays in the outbox and can be re-sent.
+- [ ] Queue persists across a TUI restart (entries survive, ids stay stable).

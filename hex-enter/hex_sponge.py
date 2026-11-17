@@ -123,7 +123,7 @@ class DeliveryController:
         update_outbox(request_id, status, error, self.outbox_path)
 
     # -- delivery pipeline ---------------------------------------------------
-    def deliver(self, text):
+    def deliver(self, text, runtime_dir=None, launch=None, wait_ready=None):
         """Deliver one finished transcript. Returns the final badge label."""
         text = text.rstrip('\n')
         if not text.strip():
@@ -137,7 +137,7 @@ class DeliveryController:
         # TUIs. Single -> auto-target; multiple -> visible ambiguous
         # rejection, no send; zero -> keep legacy behavior (send attempt
         # surfaces the failure as before).
-        instances = self.client.find_instances()
+        instances = self.client.find_instances(runtime_dir)
         outcome, instance = self.client.resolve_instance(instances)
         if outcome == self.client.DISCOVER_AMBIGUOUS:
             reason = 'ambiguous_target'
@@ -153,7 +153,8 @@ class DeliveryController:
             # with a unique instance token, wait for admission readiness,
             # then send to that instance. On any failure the original UUID
             # and transcript stay in the outbox with a visible error.
-            return self._launch_and_deliver(request_id, text)
+            return self._launch_and_deliver(request_id, text, runtime_dir,
+                                            launch, wait_ready)
 
         self.on_state('Sending…')
 
@@ -184,13 +185,16 @@ class DeliveryController:
         return self._finalize(request_id, text, code, reply)
 
     # -- launch-when-absent (task 3.2) --------------------------------------
-    def _launch_and_deliver(self, request_id, text):
+    def _launch_and_deliver(self, request_id, text, runtime_dir=None,
+                            launch=None, wait_ready=None):
         """Zero live instances: serialized terminal launch, bounded readiness
         polling, session revalidation, then send to the new instance."""
         client = self.client
+        launch = launch or (lambda rd: client.launch_tui(runtime_dir=rd))
+        wait_ready = wait_ready or client.wait_for_ready
         self.on_state(self.LAUNCH_BADGE)
         try:
-            token, pid = client.launch_tui()
+            token, pid = launch(runtime_dir)
         except Exception as exc:
             reason = 'launch_failed'
             error = f'terminal launch failed: {exc}'
@@ -201,7 +205,7 @@ class DeliveryController:
             return 'failed'
         self.log(f'{request_id}: launched TUI instance {token} (pid {pid}); '
                  f'waiting for admission readiness')
-        ready = client.wait_for_ready(token)
+        ready = wait_ready(token)
         if not ready:
             reason = 'launch_timeout'
             error = (f'instance {token} not admission-ready within '
@@ -269,7 +273,7 @@ class DeliveryController:
         return 'failed'
 
     # -- full capture lifecycle ---------------------------------------------
-    def finish_capture(self):
+    def finish_capture(self, runtime_dir=None):
         """Stop Hex, then deliver the transcript if we still should."""
         self.on_state('Transcribing…')
         try:
@@ -305,7 +309,7 @@ class DeliveryController:
             self.on_state('Failed: mode changed')
             self.on_close()
             return 'failed'
-        return self.deliver(text)
+        return self.deliver(text, runtime_dir)
 
 
 def _lazy_gi():

@@ -82,3 +82,21 @@ Then manually in Hex: set shortcut (hold Alt), language, add vocabulary terms.
 - STT plan originated in session `2026-11-07_20-18-30-stt`
 - OS upgrade decision (22.04 → 24.04 for glibc) in session `2026-11-08_14-50-18-upgrade-linux`
 - Pocket TTS: https://github.com/kyutai-labs/pocket-tts · blog: kyutai.org/blog/2026-05-04-pocket-tts-multilingual
+
+### Hex Sponge SQUID delivery — launch when Squid is absent
+
+When no live `squid-os` TUI instance is discovered, the sponge does not send
+blind: it takes a per-user flock (`tui-launch.lock` in the squid-os runtime
+dir), rechecks for live instances under the lock (two simultaneous senders
+therefore launch exactly one terminal), then spawns the configured terminal
+argv detached running `squid-os tui --input-instance <fresh-uuid>` — no
+transcript in argv, no `run`/prompt prefill, standard auth/configuration
+inherited. Readiness is proven by a real `input status` roundtrip against the
+new instance (socket publication alone is not enough), polled with bounded
+backoff until `READY_TIMEOUT` (15 s). The session identity captured at
+readiness is revalidated before submit; a changed session rejects visibly
+rather than rerouting. Any launch failure or timeout keeps the original UUID
+and transcript in the outbox (`~/.local/state/hex-enter/squid-outbox.jsonl`)
+with a visible error badge. The terminal argv is configurable via the
+`SQUID_OS_TERMINAL` environment variable (shell-style string); the binary
+resolves via `SQUID_OS_BIN` / PATH / the known source build.

@@ -90,6 +90,8 @@ class DeliveryController:
     """
     MAX_ATTEMPTS = 3
     NO_SPEECH_EXIT = 4
+    # Launch-when-absent tuning (task 3.2); delegated to squid_client seams.
+    LAUNCH_BADGE = 'Starting Squid…'
 
     def __init__(self, stop_hex=None, client=None, outbox_path=None,
                  mode_check=None, on_state=None, on_close=None, log=None):
@@ -147,7 +149,11 @@ class DeliveryController:
             self.on_close()
             return 'failed'
         if outcome != self.client.DISCOVER_OK:
-            instance = None  # no live TUI: let the send attempt surface it
+            # No live TUI: launch a normal terminal running `squid-os tui`
+            # with a unique instance token, wait for admission readiness,
+            # then send to that instance. On any failure the original UUID
+            # and transcript stay in the outbox with a visible error.
+            return self._launch_and_deliver(request_id, text)
 
         self.on_state('Sending…')
 
@@ -175,6 +181,58 @@ class DeliveryController:
             # querying it could resurrect a discarded entry as accepted.
             code, reply, error = self.client.status(request_id=request_id,
                                                     instance=instance)
+        return self._finalize(request_id, text, code, reply)
+
+    # -- launch-when-absent (task 3.2) --------------------------------------
+    def _launch_and_deliver(self, request_id, text):
+        """Zero live instances: serialized terminal launch, bounded readiness
+        polling, session revalidation, then send to the new instance."""
+        client = self.client
+        self.on_state(self.LAUNCH_BADGE)
+        try:
+            token, pid = client.launch_tui()
+        except Exception as exc:
+            reason = 'launch_failed'
+            error = f'terminal launch failed: {exc}'
+            self._update(request_id, f'rejected:{reason}', error)
+            self.log(f'{request_id}: {error}')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
+        self.log(f'{request_id}: launched TUI instance {token} (pid {pid}); '
+                 f'waiting for admission readiness')
+        ready = client.wait_for_ready(token)
+        if not ready:
+            reason = 'launch_timeout'
+            error = (f'instance {token} not admission-ready within '
+                     f'{client.READY_TIMEOUT}s')
+            self._update(request_id, f'rejected:{reason}', error)
+            self.log(f'{request_id}: {error}')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
+        # Session identity captured right after readiness; revalidated again
+        # inside deliver_and_launch before submit — a changed session rejects
+        # rather than silently rerouting.
+        session = client.current_session(instance=token,
+                                         timeout=client.DEFAULT_TIMEOUT)
+        if session:
+            self.last_session = session
+        self.on_state('Sending…')
+        try:
+            code, reply, error = client.deliver_and_launch(
+                text, request_id=request_id, session=session)
+        except client.SessionMismatchError as exc:
+            reason = 'session_changed'
+            error = f'session changed after launch: {exc}; transcript kept for review'
+            self._update(request_id, f'rejected:{reason}', error)
+            self.log(f'{request_id}: {exc}; transcript kept for review')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
+        if code != client.OK and code != client.REJECTED:
+            code, reply, error = client.status(request_id=request_id,
+                                               instance=token)
         return self._finalize(request_id, text, code, reply)
 
     def _finalize(self, request_id, text, code, reply):

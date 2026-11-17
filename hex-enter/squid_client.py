@@ -15,17 +15,38 @@ $XDG_RUNTIME_DIR/squid-os, falling back to ~/.run/squid-os.
 
 Overridable via environment for tests: SQUID_OS_BIN, SQUID_RUNTIME_DIR.
 """
+import fcntl
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
 import tempfile
+import time
+import uuid as uuidlib
 from pathlib import Path
 
 PROTOCOL_VERSION = 1
 DEFAULT_TIMEOUT = 15.0
 SOURCE = 'hex-sponge'
+
+# Launch/readiness tuning (task 3.2) — no magic numbers at call sites.
+LAUNCH_LOCK_NAME = 'tui-launch.lock'   # per-user flock inside the runtime dir
+READY_INITIAL_DELAY = 0.25             # first readiness probe delay, seconds
+READY_MAX_DELAY = 1.0                  # backoff cap between probes, seconds
+READY_TIMEOUT = 15.0                   # total budget to wait for admission
+DEFAULT_LAUNCH_CWD = None              # explicit cwd; None = inherit (no guess)
+
+# Terminal argv candidates that run a command after `--`. The first one on
+# PATH wins; SQUID_OS_TERMINAL overrides the whole list (shell-style string).
+TERMINAL_CANDIDATES = (
+    ['x-terminal-emulator', '--'],
+    ['gnome-terminal', '--'],
+    ['xfce4-terminal', '-x'],
+    ['konsole', '-e'],
+    ['xterm', '-e'],
+)
 
 # Exit-code classification
 OK = 0            # accepted / pending / injected / paused
@@ -199,3 +220,157 @@ def launch(argv, cwd=None):
                                 start_new_session=True)
     os.close(fd)
     return proc.pid
+
+
+class LaunchError(Exception):
+    """Terminal spawn failed; the capture must be retained for retry."""
+
+
+class LaunchTimeout(LaunchError):
+    """Instance never became admission-ready within READY_TIMEOUT."""
+
+
+class SessionMismatchError(Exception):
+    """Session identity changed after launch; reject rather than reroute."""
+
+    def __init__(self, expected, actual):
+        super().__init__(f'session changed: {expected!r} -> {actual!r}')
+        self.expected = expected
+        self.actual = actual
+
+
+def terminal_argv():
+    """Resolve the configured terminal argv prefix that runs `squid-os tui`.
+
+    SQUID_OS_TERMINAL (shell-style string) overrides everything; otherwise
+    the first candidate whose binary is on PATH wins. The result ends with
+    the separator (`--` or `-e`) so the TUI command can be appended — and
+    the transcript is NEVER part of this argv.
+    """
+    override = os.environ.get('SQUID_OS_TERMINAL')
+    if override:
+        return shlex.split(override)
+    for candidate in TERMINAL_CANDIDATES:
+        if shutil.which(candidate[0]):
+            return list(candidate)
+    # Nothing found: default to x-terminal-emulator anyway so the failure
+    # surfaces as a clean LaunchError instead of a silent no-op.
+    return list(TERMINAL_CANDIDATES[0])
+
+
+def _default_spawn(argv, cwd=None):
+    return launch(argv, cwd=cwd)
+
+
+def _lock_path(runtime_dir=None):
+    base = Path(runtime_dir) if runtime_dir is not None else runtime_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    return base / LAUNCH_LOCK_NAME
+
+
+def _default_recheck(runtime_dir=None):
+    return find_instances(runtime_dir)
+
+
+def launch_tui(spawn=None, recheck=None, runtime_dir=None, cwd=None):
+    """Serialized terminal launch of a normal `squid-os tui`.
+
+    Steps: mint a fresh uuid instance token -> take the per-user flock ->
+    RECHECK live instances under the lock (another sender may have launched
+    meanwhile) -> spawn the configured terminal argv detached running
+    `squid-os tui --input-instance <token>`. No transcript in argv, no run/
+    prompt prefill; the child inherits standard auth/configuration.
+
+    Returns (token, pid). Raises LaunchError when the spawn fails or the
+    recheck finds an existing instance (nothing to launch).
+    """
+    spawn = spawn or _default_spawn
+    recheck = recheck or _default_recheck
+    token = str(uuidlib.uuid4())
+    lock_file = open(_lock_path(runtime_dir), 'a+')
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        instances = recheck(runtime_dir)
+        if len(instances) >= 1:
+            raise LaunchError(
+                f'live instance(s) appeared while waiting for the launch '
+                f'lock: {instances}; refusing to open a duplicate terminal')
+        argv = terminal_argv() + [BIN, 'tui', '--input-instance', token]
+        pid = spawn(argv, cwd=cwd if cwd is not None else DEFAULT_LAUNCH_CWD)
+        if not pid:
+            raise LaunchError(f'terminal spawn returned no pid: {argv[0]}')
+        return token, pid
+    except FileNotFoundError as exc:
+        raise LaunchError(f'terminal spawn failed: {exc}') from exc
+    finally:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        lock_file.close()
+
+
+def _default_probe(instance, timeout=DEFAULT_TIMEOUT):
+    """One readiness probe: a real `input status` roundtrip against the
+    instance. Socket publication alone is NOT proof of admission readiness."""
+    code, reply, error = status(instance=instance, timeout=timeout)
+    if code == OK and isinstance(reply, dict):
+        return True
+    return False
+
+
+def wait_for_ready(instance, probe=None, deadline=None, sleep=None,
+                   monotonic=None, initial_delay=READY_INITIAL_DELAY,
+                   max_delay=READY_MAX_DELAY):
+    """Bounded readiness polling with exponential backoff.
+
+    Probes until the instance answers an `input status` roundtrip OK or the
+    deadline passes. `deadline` is a monotonic timestamp (defaults to now +
+    READY_TIMEOUT); `probe`, `sleep` and `monotonic` are injectable for
+    tests. Returns True when ready, False on timeout.
+    """
+    probe = probe or _default_probe
+    sleep = sleep or time.sleep
+    monotonic = monotonic or time.monotonic
+    if deadline is None:
+        deadline = monotonic() + READY_TIMEOUT
+    delay = initial_delay
+    while True:
+        if probe(instance):
+            return True
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        sleep(min(delay, remaining))
+        delay = min(delay * 2, max_delay)
+
+
+def deliver_and_launch(text, request_id, session=None, when='step',
+                       source=SOURCE, send=None, status_query=None,
+                       timeout=DEFAULT_TIMEOUT):
+    """Submit to an already-launched, ready instance with identity checks.
+
+    Revalidates the session identity before submit: if the instance reports
+    a different live session than the one captured at launch time, raises
+    SessionMismatchError instead of silently rerouting. Sends with the SAME
+    stable request id; on uncertain, queries the receipt once.
+
+    Returns (code, reply, error).
+    """
+    send = send or globals()['send']
+    status_query = status_query or globals()['status']
+    # Revalidate: the caller passes the expected session captured right
+    # after readiness; compare against what the instance reports now.
+    if session is not None:
+        code_chk, reply_chk, _err = status_query(instance=request_id,
+                                                 timeout=timeout)
+        if code_chk == OK and isinstance(reply_chk, dict):
+            live_session = reply_chk.get('session_id')
+            if isinstance(live_session, str) and live_session \
+                    and live_session != session:
+                raise SessionMismatchError(session, live_session)
+    code, reply, error = send(text, request_id=request_id, when=when,
+                              session=session, instance=request_id,
+                              source=source, timeout=timeout)
+    if code == UNCERTAIN:
+        code, reply, error = status_query(request_id=request_id,
+                                          instance=request_id,
+                                          timeout=timeout)
+    return code, reply, error

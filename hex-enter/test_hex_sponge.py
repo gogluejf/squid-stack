@@ -25,6 +25,11 @@ class FakeClient:
     DISCOVER_OK = 'ok'
     DISCOVER_NONE = 'no_tui'
     DISCOVER_AMBIGUOUS = 'ambiguous'
+    READY_TIMEOUT = 15.0
+    LAUNCH_BADGE = 'Starting Squid…'
+
+    class SessionMismatchError(Exception):
+        pass
 
     def __init__(self):
         self.send_results = []      # list of (code, reply, error), popped per call
@@ -33,9 +38,39 @@ class FakeClient:
         self.sends = []             # record of send() kwargs
         self.status_calls = []      # record of status() kwargs
         self.instances = ['tui-1']  # live instances for discovery
+        self.launch_results = [('tok-new', 4242)]  # popped per launch_tui()
+        self.launch_calls = []      # recorded launch_tui() calls
+        self.ready_results = [True]  # popped per wait_for_ready()
+        self.ready_calls = []       # recorded wait_for_ready() calls
+        self.deliver_and_launch_results = None  # canned (code, reply, error)
+        self.deliver_and_launch_calls = []
 
     def find_instances(self, runtime_dir=None):
         return list(self.instances)
+
+    def launch_tui(self, *args, **kwargs):
+        self.launch_calls.append(kwargs)
+        if not self.launch_results:
+            raise RuntimeError('no canned launch result')
+        return self.launch_results.pop(0)
+
+    def wait_for_ready(self, instance, *args, **kwargs):
+        self.ready_calls.append(instance)
+        if not self.ready_results:
+            return False
+        return self.ready_results.pop(0)
+
+    def deliver_and_launch(self, text, request_id=None, session=None,
+                           when='step', source='hex-sponge', timeout=None):
+        self.deliver_and_launch_calls.append(
+            {'text': text, 'request_id': request_id, 'session': session})
+        if self.deliver_and_launch_results is not None:
+            code, reply, error = self.deliver_and_launch_results
+            if isinstance(reply, dict) and 'request_id' not in reply:
+                reply = dict(reply, request_id=request_id)
+            return (code, reply, error)
+        return (0, {'version': 1, 'request_id': request_id,
+                    'status': 'accepted', 'session_id': self.session}, '')
 
     @staticmethod
     def resolve_instance(instances):
@@ -232,18 +267,68 @@ class DeliverTests(ControllerHarness):
         self.assertEqual(self.closed, 1)
         self.assertIn('Failed: ambiguous_target', self.states)
 
-    def test_zero_instances_keeps_legacy_behavior(self):
-        """No live TUI: discovery yields no instance; the send attempt is
-        still made and surfaces the failure (unchanged from before)."""
+    def test_zero_instances_launches_then_sends(self):
+        """No live TUI: serialized terminal launch, readiness wait, then send
+        to the NEW instance — transcript held in the outbox throughout."""
         self.client.instances = []
-        self.client.send_results = [(2, {'version': 1, 'status': 'rejected',
-                                         'code': 'no_tui'}, '')]
+        label = self.controller.deliver('anyone there?')
+        self.assertEqual(label, 'Queued')
+        # Exactly one launch, waited on its token, sent via deliver_and_launch.
+        self.assertEqual(len(self.client.launch_calls), 1)
+        self.assertEqual(self.client.ready_calls, ['tok-new'])
+        self.assertEqual(len(self.client.deliver_and_launch_calls), 1)
+        call = self.client.deliver_and_launch_calls[0]
+        self.assertEqual(call['text'], 'anyone there?')
+        self.assertEqual(call['session'], 'sess-live')
+        entry = self.entry_by_status('queued')
+        self.assertEqual(entry['request_id'], call['request_id'])
+        self.assertIn('Starting Squid…', self.states)
+        # No blind send() was attempted.
+        self.assertEqual(self.client.sends, [])
+
+    def test_zero_instances_launch_failure_keeps_outbox_visibly(self):
+        """Spawn failure: original UUID + transcript retained with a visible
+        rejected error; nothing sent, badge shows Failed."""
+        self.client.instances = []
+        self.client.launch_results = [RuntimeError('no terminal found')]
         label = self.controller.deliver('anyone there?')
         self.assertEqual(label, 'failed')
-        self.assertEqual(len(self.client.sends), 1)
-        self.assertIsNone(self.client.sends[0]['instance'])
-        self.assertEqual(self.entry_by_status('rejected:no_tui')['text'],
-                         'anyone there?')
+        entry = self.entry_by_status('rejected:launch_failed')
+        self.assertEqual(entry['text'], 'anyone there?')
+        self.assertIn('terminal launch failed', entry['error'])
+        self.assertEqual(self.client.sends, [])
+        self.assertEqual(self.client.deliver_and_launch_calls, [])
+        self.assertEqual(self.closed, 1)
+        self.assertIn('Failed: launch_failed', self.states)
+
+    def test_zero_instances_readiness_timeout_keeps_outbox_visibly(self):
+        """Readiness timeout: transcript retained, no send, visible error."""
+        self.client.instances = []
+        self.client.ready_results = [False]
+        label = self.controller.deliver('still here?')
+        self.assertEqual(label, 'failed')
+        entry = self.entry_by_status('rejected:launch_timeout')
+        self.assertEqual(entry['text'], 'still here?')
+        self.assertIn('not admission-ready', entry['error'])
+        self.assertEqual(self.client.deliver_and_launch_calls, [])
+        self.assertIn('Failed: launch_timeout', self.states)
+
+    def test_zero_instances_session_changed_rejects_not_reroutes(self):
+        """Session identity changed after launch: reject visibly, keep the
+        transcript, never reroute to the new session."""
+        self.client.instances = []
+
+        def mismatch(text, request_id=None, **kwargs):
+            raise FakeClient.SessionMismatchError(
+                'sess-live', 'sess-other')
+        self.client.deliver_and_launch = mismatch
+        label = self.controller.deliver('who are you now?')
+        self.assertEqual(label, 'failed')
+        entry = self.entry_by_status('rejected:session_changed')
+        self.assertEqual(entry['text'], 'who are you now?')
+        self.assertIn('session changed', entry['error'])
+        self.assertEqual(self.client.sends, [])
+        self.assertIn('Failed: session_changed', self.states)
 
 
 class FinishCaptureTests(ControllerHarness):

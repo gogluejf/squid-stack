@@ -3,6 +3,7 @@
 Hex's own shortcut is untouched. Failed deliveries are saved, never replayed.
 """
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -61,6 +62,11 @@ class Sponge:
                       for n in ('Control_L', 'Control_R', 'Shift_L', 'Shift_R', 'space')}
         self.state = 'idle'
         self.held = False
+        self.meter = None
+        self.audio_target = 0.0
+        self.audio_level = 0.0
+        self.ripples = []
+        self.last_ripple = 0.0
         self.win = Gtk.Window(title='Hex Sponge')
         self.win.set_decorated(False)
         self.win.set_resizable(False)
@@ -89,14 +95,15 @@ class Sponge:
         Gtk.StyleContext.add_provider_for_screen(
             self.win.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.set_border_width(22)
-        box.set_size_request(156, -1)
+        box.set_border_width(40)
+        box.set_size_request(192, -1)
         box.add(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(str(ICON), 96, 96)))
         self.label = Gtk.Label(label='Listening')
         box.add(self.label)
         self.win.add(box)
         self.win.connect('delete-event', lambda *_: True)
         GLib.timeout_add(20, self.poll)
+        GLib.timeout_add(33, self.animate)
         print('Ready: SQUID mode / Ctrl+Shift+Space / Hex stop --print / no focus changes', flush=True)
 
     def draw_card(self, widget, cr):
@@ -107,21 +114,91 @@ class Sponge:
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        inset, radius = 2.0, 22.0
-        for cx, cy, start in (
-            (width-inset-radius, inset+radius, -math.pi/2),
-            (width-inset-radius, height-inset-radius, 0),
-            (inset+radius, height-inset-radius, math.pi/2),
-            (inset+radius, inset+radius, math.pi),
-        ):
-            cr.arc(cx, cy, radius, start, start+math.pi/2)
-        cr.close_path()
+        def rounded(inset, radius=22.0):
+            cr.new_path()
+            for cx, cy, start in (
+                (width-inset-radius, inset+radius, -math.pi/2),
+                (width-inset-radius, height-inset-radius, 0),
+                (inset+radius, height-inset-radius, math.pi/2),
+                (inset+radius, inset+radius, math.pi),
+            ):
+                cr.arc(cx, cy, radius, start, start+math.pi/2)
+            cr.close_path()
+        now = time.monotonic()
+        # Speech launches softly expanding rounded-square rings.
+        for born, strength in self.ripples:
+            progress = min(1.0, (now-born)/0.85)
+            rounded(20.0 - 16.0*progress, 22.0 + 8.0*progress)
+            cr.set_source_rgba(1.0, 0.55+0.15*strength, 0.12,
+                               (1.0-progress)**2 * strength * 0.6)
+            cr.set_line_width(1.2 + 1.6*(1-progress))
+            cr.stroke()
+        for spread in (12, 8, 4):
+            rounded(20-spread/2)
+            cr.set_source_rgba(1.0, 0.58, 0.14, self.audio_level*0.035)
+            cr.set_line_width(spread)
+            cr.stroke()
+        rounded(20)
         cr.set_source_rgba(0.09, 0.095, 0.12, 0.97)
         cr.fill_preserve()
-        cr.set_source_rgba(1.0, 0.65, 0.18, 0.85)
-        cr.set_line_width(2.0)
+        cr.set_source_rgba(1.0, 0.65+0.15*self.audio_level, 0.18,
+                           0.70+0.30*self.audio_level)
+        cr.set_line_width(2.0+self.audio_level)
         cr.stroke()
         return False
+
+    def start_meter(self):
+        # Meter the same default source configured in Hex. Never save audio.
+        try:
+            settings = json.loads((HOME / '.local/share/hex/settings.json').read_text())
+            if settings.get('microphone') is not None:
+                print('Voice glow unavailable: Hex uses a custom microphone', flush=True)
+                return
+            gi.require_version('Gst', '1.0')
+            from gi.repository import Gst
+            Gst.init(None)
+            self.meter = Gst.parse_launch(
+                'pulsesrc ! audioconvert ! level interval=33000000 post-messages=true ! fakesink sync=false')
+            bus = self.meter.get_bus()
+            bus.add_signal_watch()
+            bus.connect('message', self.meter_message)
+            self.meter.set_state(Gst.State.PLAYING)
+        except Exception as exc:
+            print('Voice glow unavailable: ' + str(exc), flush=True)
+            self.stop_meter()
+
+    def meter_message(self, bus, message):
+        from gi.repository import Gst
+        if message.type == Gst.MessageType.ERROR:
+            print('Voice meter error: ' + str(message.parse_error()[0]), flush=True)
+            self.stop_meter()
+            return
+        structure = message.get_structure()
+        if structure and structure.get_name() == 'level':
+            values = structure.get_value('rms')
+            db = max(values) if values else -100.0
+            self.audio_target = min(1.0, max(0.0, (db+48.0)/36.0)) if math.isfinite(db) else 0.0
+
+    def stop_meter(self):
+        if self.meter is not None:
+            from gi.repository import Gst
+            self.meter.set_state(Gst.State.NULL)
+            self.meter.get_bus().remove_signal_watch()
+            self.meter = None
+        self.audio_target = 0.0
+
+    def animate(self):
+        if not self.win.get_visible():
+            return True
+        target = self.audio_target if self.state == 'recording' else 0.0
+        self.audio_level += (target-self.audio_level)*(0.5 if target>self.audio_level else 0.12)
+        now = time.monotonic()
+        self.ripples = [(t,v) for t,v in self.ripples if now-t < 0.85]
+        if self.state == 'recording' and self.audio_level > 0.12 and now-self.last_ripple > 0.22:
+            self.ripples.append((now,self.audio_level))
+            self.last_ripple = now
+        self.win.queue_draw()
+        return True
 
     def command(self, action, callback):
         def worker():
@@ -147,6 +224,7 @@ class Sponge:
             self.begin()
         if self.state == 'recording' and not held:
             self.state = 'finishing'
+            self.stop_meter()
             self.label.set_text('Transcribing…')
             self.command('stop', self.stopped)
         self.held = held
@@ -166,6 +244,7 @@ class Sponge:
     def started(self, ok, detail):
         if ok:
             self.state = 'recording'
+            self.start_meter()
             print('Recording started', flush=True)
         else:
             print('Hex start failed: ' + detail, flush=True)
@@ -198,6 +277,9 @@ class Sponge:
         return False
 
     def close(self):
+        self.stop_meter()
+        self.audio_level = 0.0
+        self.ripples.clear()
         self.win.hide()
         self.state = 'idle'
         return False

@@ -70,8 +70,27 @@ class Sponge:
         self.win.set_accept_focus(False)
         self.win.set_focus_on_map(False)
         self.win.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_border_width(12)
+        # RGBA surface keeps the rounded corners genuinely transparent.
+        self.win.set_app_paintable(True)
+        visual = self.win.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.win.set_visual(visual)
+        self.win.set_name('hex-sponge')
+        self.win.connect('draw', self.draw_card)
+        css = Gtk.CssProvider()
+        css.load_from_data(b'''
+            #hex-sponge { background-color: transparent; }
+            #hex-sponge label {
+                color: #f5e8d5;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        ''')
+        Gtk.StyleContext.add_provider_for_screen(
+            self.win.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(22)
+        box.set_size_request(156, -1)
         box.add(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(str(ICON), 96, 96)))
         self.label = Gtk.Label(label='Listening')
         box.add(self.label)
@@ -79,6 +98,30 @@ class Sponge:
         self.win.connect('delete-event', lambda *_: True)
         GLib.timeout_add(20, self.poll)
         print('Ready: SQUID mode / Ctrl+Shift+Space / Hex stop --print / no focus changes', flush=True)
+
+    def draw_card(self, widget, cr):
+        import cairo
+        import math
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        inset, radius = 2.0, 22.0
+        for cx, cy, start in (
+            (width-inset-radius, inset+radius, -math.pi/2),
+            (width-inset-radius, height-inset-radius, 0),
+            (inset+radius, height-inset-radius, math.pi/2),
+            (inset+radius, inset+radius, math.pi),
+        ):
+            cr.arc(cx, cy, radius, start, start+math.pi/2)
+        cr.close_path()
+        cr.set_source_rgba(0.09, 0.095, 0.12, 0.97)
+        cr.fill_preserve()
+        cr.set_source_rgba(1.0, 0.65, 0.18, 0.85)
+        cr.set_line_width(2.0)
+        cr.stroke()
+        return False
 
     def command(self, action, callback):
         def worker():

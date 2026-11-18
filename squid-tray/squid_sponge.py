@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Ctrl+Shift+Space in SQUID mode: Hex CLI capture, acknowledged queue delivery.
+"""Configurable hotkey (default Ctrl+Shift+Super) in SQUID mode: Hex CLI
+capture, acknowledged queue delivery. The chord is read from
+~/.config/squid-tray/hotkey and hot-reloaded on change — no restart needed.
 Hex's own shortcut is untouched. Delivery goes through the squid-os input
 gateway (application receipt proves admission — never X events). Failed or
 uncertain deliveries are saved to a private outbox, never replayed automatically.
@@ -21,6 +23,32 @@ HOME = Path.home()
 MODE = HOME / '.config/squid-tray/mode'
 OUTBOX = HOME / '.local/state/squid-tray/squid-outbox.jsonl'
 ICON = Path(__file__).resolve().parent / 'icons/squid-tray-squid.png'
+HOTKEY_FILE = HOME / '.config/squid-tray/hotkey'
+# Default chord: Ctrl+Shift+Super (Windows key). Override via
+# ~/.config/squid-tray/hotkey. Format: one line per required slot; a slot may
+# list several keysym names separated by '|' meaning ANY of them satisfies the
+# slot. Modifier slots list both L/R variants for layout safety.
+DEFAULT_HOTKEY = ('Control_L|Control_R', 'Shift_L|Shift_R', 'Super_L|Super_R')
+
+
+def load_hotkey():
+    """Read the trigger chord from the settings file; fall back to default.
+
+    Returns a tuple of slots; each slot is a tuple of alternate keysym names.
+    A slot is satisfied when ANY of its alternates is down.
+    """
+    raw = None
+    try:
+        lines = [ln.strip() for ln in HOTKEY_FILE.read_text().splitlines()
+                 if ln.strip() and not ln.startswith('#')]
+        if lines:
+            raw = lines
+    except OSError:
+        pass
+    if raw is None:
+        raw = list(DEFAULT_HOTKEY)
+    return tuple(tuple(part.strip() for part in slot.split('|') if part.strip())
+                 for slot in raw)
 
 # Outbox statuses that belong to the old xdotool prototype. They lack stable
 # request IDs and receipts; they require manual review and are NEVER replayed.
@@ -342,9 +370,14 @@ class Sponge:
     def __init__(self):
         Gtk, Gdk, GdkPixbuf, GLib, xdisplay, XK = _lazy_gi()
         self.Gtk, self.Gdk, self.GLib = Gtk, Gdk, GLib
+        self.XK = XK
         self.x = xdisplay.Display()
+        self.hotkey = load_hotkey()
+        self._hotkey_mtime = self._hotkey_file_mtime()
+        self._hotkey_check_at = 0.0
+        # Flatten every alternate across all slots into one keysym->code map.
         self.codes = {n: self.x.keysym_to_keycode(XK.string_to_keysym(n))
-                      for n in ('Control_L', 'Control_R', 'Shift_L', 'Shift_R', 'space')}
+                      for slot in self.hotkey for n in slot}
         self.state = 'idle'
         self.held = False
         self.meter = None
@@ -394,7 +427,10 @@ class Sponge:
         self.win.connect('delete-event', lambda *_: True)
         GLib.timeout_add(20, self.poll)
         GLib.timeout_add(33, self.animate)
-        print('Ready: SQUID mode / Ctrl+Shift+Space / Hex stop --print / '
+        hot = '+'.join('/'.join(n.split('_')[-1] for n in slot)
+                       for slot in self.hotkey
+                       if not any('Control' in n or 'Shift' in n for n in slot))
+        print(f'Ready: SQUID mode / Ctrl+Shift+{hot} / Hex stop --print / '
               'acknowledged queue delivery / no focus changes', flush=True)
 
     def draw_card(self, widget, cr):
@@ -507,12 +543,50 @@ class Sponge:
             self.GLib.idle_add(callback, ok, detail)
         threading.Thread(target=worker, daemon=True).start()
 
+    def _hotkey_file_mtime(self):
+        try:
+            return HOTKEY_FILE.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _reload_hotkey_if_changed(self):
+        """Hot-reload the chord when the settings file changes (no restart).
+
+        The mtime stat is throttled to at most once per second — the 20ms key
+        poll must not pay a filesystem cost 50x/sec for a file that only
+        changes when hand-edited.
+        """
+        XK = self.XK
+        now = time.monotonic()
+        if now - self._hotkey_check_at < 1.0:
+            return
+        self._hotkey_check_at = now
+        mtime = self._hotkey_file_mtime()
+        if mtime == self._hotkey_mtime:
+            return
+        self._hotkey_mtime = mtime
+        new_hotkey = load_hotkey()
+        new_codes = {n: self.x.keysym_to_keycode(XK.string_to_keysym(n))
+                     for slot in new_hotkey for n in slot}
+        bad = [n for n, c in new_codes.items() if not c]
+        if bad:
+            print(f'Hotkey reload ignored — unresolved keysyms: {bad}', flush=True)
+            return
+        self.hotkey = new_hotkey
+        self.codes = new_codes
+        hot = '+'.join('/'.join(n.split('_')[-1] for n in slot)
+                       for slot in new_hotkey
+                       if not any('Control' in n or 'Shift' in n for n in slot))
+        print(f'Hotkey reloaded: Ctrl+Shift+{hot}', flush=True)
+
     def poll(self):
+        self._reload_hotkey_if_changed()
         bits = self.x.query_keymap()
         def down(n):
             c = self.codes[n]
             return bool(c and bits[c // 8] & (1 << (c % 8)))
-        held = (down('Control_L') or down('Control_R')) and (down('Shift_L') or down('Shift_R')) and down('space')
+        # A slot is satisfied when ANY of its alternate keysyms is down.
+        held = all(any(down(n) for n in slot) for slot in self.hotkey)
         if held and not self.held and self.state == 'idle' and squid_mode():
             self.begin()
         if self.state == 'recording' and not held:

@@ -1,4 +1,4 @@
-# stt-tts
+# squid-stack
 
 Local voice stack — **STT** (speech-to-text) and **TTS** (text-to-speech). No cloud, no API keys — everything runs on this machine.
 
@@ -64,7 +64,7 @@ Rejected alternatives (Nov 7 session): Whisper large-v3 (~3 GB, slower), Qwen 2.
 ## Install
 
 ```sh
-bash install-hex-stack.sh   # STT stack — idempotent, skips what's installed
+bash squid-stack.sh   # STT stack — idempotent, skips what's installed
 uvx pocket-tts generate     # TTS — nothing to install, uv handles it
 ```
 
@@ -96,12 +96,12 @@ new instance (socket publication alone is not enough), polled with bounded
 backoff until `READY_TIMEOUT` (15 s). The session identity captured at
 readiness is revalidated before submit; a changed session rejects visibly
 rather than rerouting. Any launch failure or timeout keeps the original UUID
-and transcript in the outbox (`~/.local/state/hex-enter/squid-outbox.jsonl`)
+and transcript in the outbox (`~/.local/state/squid-tray/squid-outbox.jsonl`)
 with a visible error badge. The terminal argv is configurable via the
 `SQUID_OS_TERMINAL` environment variable (shell-style string); the binary
 resolves via `SQUID_OS_BIN` / PATH / the known source build.
 
-## Hex Enter — voice-to-Squid delivery (hex-enter/)
+## Squid Tray — voice-to-Squid delivery (squid-tray/)
 
 Hold **Ctrl+Shift+Space** to dictate into a floating sponge card; on release
 the transcript is delivered to a running `squid-os` TUI's input queue. This is
@@ -110,8 +110,8 @@ delivers through the `squid-os input` gateway (never X key events).
 
 ### Modes
 
-The top-bar tray icon (right-click menu) and the `hex-enter-toggle` CLI both
-drive a single mode file, `~/.config/hex-enter/mode`:
+The top-bar tray icon (right-click menu) and the `squid-tray-toggle` CLI both
+drive a single mode file, `~/.config/squid-tray/mode`:
 
 | Mode | Behaviour |
 |------|-----------|
@@ -119,7 +119,7 @@ drive a single mode file, `~/.config/hex-enter/mode`:
 | `enter` | Legacy daemon presses **Enter** after each dictation (no Squid delivery). |
 | `squid` | Sponge soaks Hex's paste and delivers the transcript to Squid-OS's queue. |
 
-`hex-enter-toggle [off\|enter\|squid\|status\|delay <ms>]` sets/reads the mode
+`squid-tray-toggle [off\|enter\|squid\|status\|delay <ms>]` sets/reads the mode
 without restarting anything. The legacy `enabled` file is kept in sync only so
 old tooling keeps working; the mode file is the source of truth.
 
@@ -143,11 +143,11 @@ rejection is final — querying it could resurrect a discarded entry as accepted
 
 ### Outbox location & manual review
 
-Outbox: `~/.local/state/hex-enter/squid-outbox.jsonl` (created `0600`). Entries
+Outbox: `~/.local/state/squid-tray/squid-outbox.jsonl` (created `0600`). Entries
 are appended before any send (a crash never loses a capture) and updated in
 place by request id; nothing is ever deleted. **Legacy entries require manual
 review** — they have no stable id/receipt and are never replayed automatically.
-To inspect: `cat ~/.local/state/hex-enter/squid-outbox.jsonl`.
+To inspect: `cat ~/.local/state/squid-tray/squid-outbox.jsonl`.
 
 ### Environment overrides
 
@@ -162,7 +162,7 @@ To inspect: `cat ~/.local/state/hex-enter/squid-outbox.jsonl`.
 ### Install
 
 ```sh
-bash hex-enter/install.sh   # dependency checks BEFORE deploy; no sudo; deploys squid_client.py
+bash squid-tray/install.sh   # dependency checks BEFORE deploy; no sudo; deploys squid_client.py
 ```
 
 Checks python3, the `hex` CLI, the `squid-os` binary, and a terminal candidate
@@ -174,7 +174,7 @@ with an explicit install command (the script will not run sudo for you).
 ### Running the tests
 
 ```sh
-cd stt-tts && python3 -m unittest discover -s hex-enter -p "test_*.py"
+cd squid-stack && python3 -m unittest discover -s squid-tray -p "test_*.py"
 ```
 
 Headless-safe: no paid model calls, no live keystroke injection, no GTK. The

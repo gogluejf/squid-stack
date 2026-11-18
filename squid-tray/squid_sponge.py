@@ -18,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import squid_client  # noqa: E402
 
 HOME = Path.home()
-MODE = HOME / '.config/hex-enter/mode'
-OUTBOX = HOME / '.local/state/hex-enter/squid-outbox.jsonl'
-ICON = Path(__file__).resolve().parent / 'icons/hex-enter-squid.png'
+MODE = HOME / '.config/squid-tray/mode'
+OUTBOX = HOME / '.local/state/squid-tray/squid-outbox.jsonl'
+ICON = Path(__file__).resolve().parent / 'icons/squid-tray-squid.png'
 
 # Outbox statuses that belong to the old xdotool prototype. They lack stable
 # request IDs and receipts; they require manual review and are NEVER replayed.
@@ -371,12 +371,12 @@ class Sponge:
         visual = self.win.get_screen().get_rgba_visual()
         if visual is not None:
             self.win.set_visual(visual)
-        self.win.set_name('hex-sponge')
+        self.win.set_name('squid-sponge')
         self.win.connect('draw', self.draw_card)
         css = Gtk.CssProvider()
         css.load_from_data(b'''
-            #hex-sponge { background-color: transparent; }
-            #hex-sponge label {
+            #squid-sponge { background-color: transparent; }
+            #squid-sponge label {
                 color: #f5e8d5;
                 font-size: 12px;
                 font-weight: 600;

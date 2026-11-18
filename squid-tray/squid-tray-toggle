@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# hex-enter-toggle — set/status for the hex-enter mode (no restart needed)
-# Usage: hex-enter-toggle [off|enter|squid|status|delay <ms>]
+# squid-tray-toggle — set/status for the squid-tray mode (no restart needed)
+# Usage: squid-tray-toggle [off|enter|squid|status|delay <ms>]
 #
-# The mode file (~/.config/hex-enter/mode) is the single source of truth;
+# The mode file (~/.config/squid-tray/mode) is the single source of truth;
 # the legacy "enabled" file is kept in sync only so old tooling keeps working.
 set -euo pipefail
-STATE_DIR="$HOME/.config/hex-enter"
+STATE_DIR="$HOME/.config/squid-tray"
 MODE_FILE="$STATE_DIR/mode"
 ENABLED_LEGACY="$STATE_DIR/enabled"
 DELAY_FILE="$STATE_DIR/delay_ms"
@@ -24,13 +24,13 @@ case "${1:-status}" in
   off|enter|squid)
     echo "$1" > "$MODE_FILE"
     sync_legacy
-    echo "hex-enter: $1"
+    echo "squid-tray: $1"
     ;;
   on)
     # Legacy alias: 'on' means ENTER mode (the daemon's default action).
     echo "enter" > "$MODE_FILE"
     sync_legacy
-    echo "hex-enter: enter"
+    echo "squid-tray: enter"
     ;;
   status)
     if [ -f "$MODE_FILE" ]; then
@@ -41,14 +41,14 @@ case "${1:-status}" in
       st="off"
     fi
     dl=$(cat "$DELAY_FILE" 2>/dev/null || echo 400)
-    echo "hex-enter: $st (delay ${dl}ms)"
+    echo "squid-tray: $st (delay ${dl}ms)"
     ;;
   delay)
-    echo "${2:?usage: hex-enter-toggle delay <ms>}" > "$DELAY_FILE"
-    echo "hex-enter: delay set to ${2}ms (live, no restart)"
+    echo "${2:?usage: squid-tray-toggle delay <ms>}" > "$DELAY_FILE"
+    echo "squid-tray: delay set to ${2}ms (live, no restart)"
     ;;
   *)
-    echo "usage: hex-enter-toggle [off|enter|squid|status|delay <ms>]" >&2
+    echo "usage: squid-tray-toggle [off|enter|squid|status|delay <ms>]" >&2
     exit 2
     ;;
 esac

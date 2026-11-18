@@ -1,0 +1,24 @@
+# squid-tray-tray — systemd user unit (tray icon for the squid-tray daemon)
+# Deploy to: ~/.config/systemd/user/squid-tray-icon.service
+#
+# Deploy (idempotent):
+#   install -Dm755 squid_tray_icon.py ~/.local/bin/squid_tray_icon.py
+#   install -Dm644 icons/squid-tray-*.svg ~/.local/share/icons/squid-tray/
+#   install -Dm644 squid-tray-icon.service ~/.config/systemd/user/squid-tray-icon.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now squid-tray-tray
+
+[Unit]
+Description=squid-tray icon (green=ON, red=OFF)
+After=graphical-session.target
+Wants=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/squid_tray_icon.py
+Restart=on-failure
+RestartSec=2
+# Tray needs your graphical session's display env
+Environment=XDG_CURRENT_DESKTOP=GNOME
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,25 @@
+# squid-tray — systemd user unit
+# Fires a real Enter key after each Hex dictation completes.
+# Deploy to: ~/.config/systemd/user/squid-tray.service
+#
+# Deploy (idempotent):
+#   install -Dm755 squid_tray.py      ~/.local/bin/squid_tray.py
+#   install -Dm755 squid-tray-toggle  ~/.local/bin/squid-tray-toggle
+#   install -Dm644 squid-tray.service ~/.config/systemd/user/squid-tray.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now squid-tray
+#
+# Toggle live (no restart):  squid-tray-toggle on|off|status|delay <ms>
+# Logs:                      journalctl --user -u squid-tray -n 20
+
+[Unit]
+Description=Fire Enter after Hex dictation completes
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/squid_tray.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

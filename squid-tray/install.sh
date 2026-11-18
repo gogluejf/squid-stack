@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# ─── hex-enter setup ─────────────────────────────────────────────────────────
-# Installs the hex-enter stack:
-#   • hex_enter.py      — ENTER-mode daemon (fires Enter after dictation)
-#   • hex_sponge.py     — SQUID-mode sponge (soaks Hex's paste, delivers to Squid-OS)
+# ─── squid-tray setup ─────────────────────────────────────────────────────────
+# Installs the squid-tray stack:
+#   • squid_tray.py      — ENTER-mode daemon (fires Enter after dictation)
+#   • squid_sponge.py     — SQUID-mode sponge (soaks Hex's paste, delivers to Squid-OS)
 #   • squid_client.py   — input-gateway client used by the sponge (discovery/send/receipts)
-#   • hex_enter_tray.py — top-bar tray icon (OFF / ENTER / SQUID modes)
-# Self-contained: safe to run standalone or called from install-hex-stack.sh.
+#   • squid_tray_icon.py — top-bar tray icon (OFF / ENTER / SQUID modes)
+# Self-contained: safe to run standalone or called from squid-stack.sh.
 # Idempotent — re-run anytime to update.
 #
 # Dependency checks run BEFORE anything is deployed or restarted. If a hard
@@ -21,7 +21,7 @@ warn() { echo "  ⚠ $*" >&2; }
 die()  { echo "✘ $*" >&2; exit 1; }
 
 if [ ! -d "$SCRIPT_DIR/icons" ]; then
-    die "not in the hex-enter dir (expected: $SCRIPT_DIR/icons)"
+    die "not in the squid-tray dir (expected: $SCRIPT_DIR/icons)"
 fi
 
 echo "→ Checking dependencies (before deploying anything)..."
@@ -68,49 +68,49 @@ if ! python3 -c "import Xlib" >/dev/null 2>&1; then
     warn "The rest of the stack still installs; the sponge service will fail until it is present."
 fi
 
-echo "→ Installing hex-enter (daemon + sponge + tray icon)..."
+echo "→ Installing squid-tray (daemon + sponge + tray icon)..."
 
 # Deploy scripts
-install -Dm755 "$SCRIPT_DIR/hex_enter.py"      "$HOME/.local/bin/hex_enter.py"
-install -Dm755 "$SCRIPT_DIR/hex_sponge.py"     "$HOME/.local/bin/hex_sponge.py"
+install -Dm755 "$SCRIPT_DIR/squid_tray.py"      "$HOME/.local/bin/squid_tray.py"
+install -Dm755 "$SCRIPT_DIR/squid_sponge.py"     "$HOME/.local/bin/squid_sponge.py"
 install -Dm644 "$SCRIPT_DIR/squid_client.py"   "$HOME/.local/bin/squid_client.py"
-install -Dm755 "$SCRIPT_DIR/hex_enter_tray.py" "$HOME/.local/bin/hex_enter_tray.py"
-install -Dm755 "$SCRIPT_DIR/hex-enter-toggle"  "$HOME/.local/bin/hex-enter-toggle"
+install -Dm755 "$SCRIPT_DIR/squid_tray_icon.py" "$HOME/.local/bin/squid_tray_icon.py"
+install -Dm755 "$SCRIPT_DIR/squid-tray-toggle"  "$HOME/.local/bin/squid-tray-toggle"
 
 # Icons ship next to the scripts (absolute-path lookup — no theme system involved)
 mkdir -p "$HOME/.local/bin/icons"
-install -Dm644 "$SCRIPT_DIR"/icons/hex-enter-*.svg "$HOME/.local/bin/icons/"
-install -Dm644 "$SCRIPT_DIR"/icons/hex-enter-squid.png "$HOME/.local/bin/icons/"
+install -Dm644 "$SCRIPT_DIR"/icons/squid-tray-*.svg "$HOME/.local/bin/icons/"
+install -Dm644 "$SCRIPT_DIR"/icons/squid-tray-squid.png "$HOME/.local/bin/icons/"
 
 # systemd user units
-install -Dm644 "$SCRIPT_DIR/hex-enter.service"      "$HOME/.config/systemd/user/hex-enter.service"
-install -Dm644 "$SCRIPT_DIR/hex-sponge.service"     "$HOME/.config/systemd/user/hex-sponge.service"
-install -Dm644 "$SCRIPT_DIR/hex-enter-tray.service" "$HOME/.config/systemd/user/hex-enter-tray.service"
+install -Dm644 "$SCRIPT_DIR/squid-tray.service"      "$HOME/.config/systemd/user/squid-tray.service"
+install -Dm644 "$SCRIPT_DIR/squid-sponge.service"     "$HOME/.config/systemd/user/squid-sponge.service"
+install -Dm644 "$SCRIPT_DIR/squid-tray-icon.service" "$HOME/.config/systemd/user/squid-tray-icon.service"
 systemctl --user daemon-reload
 
 # Daemon: always start (headless-safe)
-systemctl --user enable --now hex-enter 2>/dev/null || \
-    warn "hex-enter service failed to start — check: journalctl --user -u hex-enter"
+systemctl --user enable --now squid-tray 2>/dev/null || \
+    warn "squid-tray service failed to start — check: journalctl --user -u squid-tray"
 
 # Sponge + tray: need a graphical session to start now; otherwise enable for next login
 GRAPHICAL=0
 if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then GRAPHICAL=1; fi
 
 if [ "$GRAPHICAL" = 1 ]; then
-    systemctl --user enable --now hex-sponge 2>/dev/null || \
-        warn "hex-sponge failed to start (needs a graphical session) — check: journalctl --user -u hex-sponge"
-    systemctl --user enable --now hex-enter-tray 2>/dev/null || \
-        warn "hex-enter-tray failed to start (needs a graphical session) — check: journalctl --user -u hex-enter-tray"
+    systemctl --user enable --now squid-sponge 2>/dev/null || \
+        warn "squid-sponge failed to start (needs a graphical session) — check: journalctl --user -u squid-sponge"
+    systemctl --user enable --now squid-tray-icon 2>/dev/null || \
+        warn "squid-tray-icon failed to start (needs a graphical session) — check: journalctl --user -u squid-tray-icon"
 else
-    systemctl --user enable hex-sponge 2>/dev/null
-    systemctl --user enable hex-enter-tray 2>/dev/null
-    info "hex-sponge + tray enabled — start automatically at next graphical login"
+    systemctl --user enable squid-sponge 2>/dev/null
+    systemctl --user enable squid-tray-icon 2>/dev/null
+    info "squid-sponge + tray enabled — start automatically at next graphical login"
 fi
 
 # Explicitly restart the updated services: `enable --now` alone does not
 # reload already-running code. User-level units only — no sudo involved.
-systemctl --user restart hex-enter
+systemctl --user restart squid-tray
 if [ "$GRAPHICAL" = 1 ]; then
-    systemctl --user restart hex-sponge hex-enter-tray
+    systemctl --user restart squid-sponge squid-tray-icon
 fi
-info "hex-enter installed (tray right-click menu: OFF / ENTER / SQUID; SQUID shortcut: Ctrl+Shift+Space)"
+info "squid-tray installed (tray right-click menu: OFF / ENTER / SQUID; SQUID shortcut: Ctrl+Shift+Space)"

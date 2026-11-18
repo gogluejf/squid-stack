@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""hex-enter: fire a real Enter key when Hex completes a dictation (ENTER mode).
+"""squid-tray: fire a real Enter key when Hex completes a dictation (ENTER mode).
 
 Watches Hex's history.json (~/.local/share/hex/history.json) and reacts to
 every NEW entry (tracked by its id — no log parsing, gives us the text).
 
-Modes (file ~/.config/hex-enter/mode):
+Modes (file ~/.config/squid-tray/mode):
   off    → do nothing
   enter  → press Enter in the focused window after a short delay
-  squid  → owned by hex-sponge (soaks Hex's paste, delivers to Squid-OS);
+  squid  → owned by squid-sponge (soaks Hex's paste, delivers to Squid-OS);
            this daemon ignores entries while in squid mode
 
-Every reaction is appended to ~/.local/state/hex-enter/captures.log.
+Every reaction is appended to ~/.local/state/squid-tray/captures.log.
 
 Back-compat: if mode file is missing but the old enabled file exists → "enter".
 """
@@ -22,8 +22,8 @@ from datetime import datetime
 
 HOME = os.path.expanduser("~")
 HISTORY = os.path.join(HOME, ".local/share/hex/history.json")
-STATE_DIR = os.path.join(HOME, ".config", "hex-enter")
-RUN_DIR = os.path.join(HOME, ".local", "state", "hex-enter")
+STATE_DIR = os.path.join(HOME, ".config", "squid-tray")
+RUN_DIR = os.path.join(HOME, ".local", "state", "squid-tray")
 MODE_FILE = os.path.join(STATE_DIR, "mode")
 ENABLED_LEGACY = os.path.join(STATE_DIR, "enabled")
 DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
@@ -70,11 +70,11 @@ def press_enter() -> bool:
     try:
         r = subprocess.run(_x() + ["key", "Return"], capture_output=True)
         if r.returncode != 0:
-            print(f"hex-enter: Enter failed rc={r.returncode}: {r.stderr.decode(errors='replace').strip()}", flush=True)
+            print(f"squid-tray: Enter failed rc={r.returncode}: {r.stderr.decode(errors='replace').strip()}", flush=True)
             return False
         return True
     except FileNotFoundError:
-        print("hex-enter: xdotool not installed — cannot fire Enter", flush=True)
+        print("squid-tray: xdotool not installed — cannot fire Enter", flush=True)
         return False
 
 
@@ -115,9 +115,9 @@ def main() -> None:
     primed = os.path.exists(os.path.join(RUN_DIR, "last_id"))
     if not primed:
         _, last = read_new_entries()
-        print(f"hex-enter primed at history id={last} (mode={get_mode()})", flush=True)
+        print(f"squid-tray primed at history id={last} (mode={get_mode()})", flush=True)
 
-    print(f"hex-enter watching {HISTORY} (mode={get_mode()})", flush=True)
+    print(f"squid-tray watching {HISTORY} (mode={get_mode()})", flush=True)
     while True:
         mode_now = get_mode()
         fresh, _ = read_new_entries()
@@ -127,13 +127,13 @@ def main() -> None:
             if mode_now == "off":
                 continue
             if mode_now == "squid":
-                # hex-sponge owns squid mode (it saw the hotkey and delivered)
+                # squid-sponge owns squid mode (it saw the hotkey and delivered)
                 continue
             # enter mode
             time.sleep(delay_s())
             ok = press_enter()
             log_capture("enter", app, text, ok)
-            print(f"hex-enter: [enter] {text[:60]!r} -> {'fired' if ok else 'FAILED'}", flush=True)
+            print(f"squid-tray: [enter] {text[:60]!r} -> {'fired' if ok else 'FAILED'}", flush=True)
         time.sleep(0.1)
 
 

@@ -171,13 +171,24 @@ echo "→ Downloading Hex speech models (Parakeet v3 + Unified English)..."
 ~/.local/bin/hex model install parakeet_unified_en 2>/dev/null || \
     warn "parakeet_unified_en download failed — do it in Hex's model picker"
 
-# ─── 5b. hex-enter daemon + tray icon ──────────────────────────────────────
+# ─── 5b. squid-tray daemon + tray icon ──────────────────────────────────────
 # Delegated to its own setup script (also runnable standalone).
-if [ -f "$SCRIPT_DIR/hex-enter/install.sh" ]; then
-    bash "$SCRIPT_DIR/hex-enter/install.sh" || \
-        warn "hex-enter install failed — run manually: $SCRIPT_DIR/hex-enter/install.sh"
+if [ -f "$SCRIPT_DIR/squid-tray/install.sh" ]; then
+    bash "$SCRIPT_DIR/squid-tray/install.sh" || \
+        warn "squid-tray install failed — run manually: $SCRIPT_DIR/squid-tray/install.sh"
 else
-    warn "hex-enter/install.sh not found — skipping auto-Enter install"
+    warn "squid-tray/install.sh not found — skipping auto-Enter install"
+fi
+
+# ─── 5c. squid-tts local TTS server (Pocket TTS, EN+FR) ─────────────────────
+# Delegated to its own setup script (also runnable standalone). First run
+# downloads model weights (~700 MB) — the script reports progress and never
+# blocks the rest of the stack on failure.
+if [ -f "$SCRIPT_DIR/squid-tts/install.sh" ]; then
+    bash "$SCRIPT_DIR/squid-tts/install.sh" || \
+        warn "squid-tts install failed — run manually: $SCRIPT_DIR/squid-tts/install.sh"
+else
+    warn "squid-tts/install.sh not found — skipping TTS server install"
 fi
 
 # ─── 6. Vulkan check ────────────────────────────────────────────────────────

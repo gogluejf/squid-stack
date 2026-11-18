@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for hex_sponge delivery logic (DeliveryController) without GTK/Xlib.
+"""Tests for squid_sponge delivery logic (DeliveryController) without GTK/Xlib.
 
-hex_sponge is structured so the capture-to-queue state machine lives in
+squid_sponge is structured so the capture-to-queue state machine lives in
 DeliveryController and imports cleanly headless; only Sponge.__init__ needs
 GTK/Xlib (imported lazily). No paid model calls, no live keystroke injection,
 no real TUI: a fake client module stands in for squid_client.
@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hex_sponge  # noqa: E402
+import squid_sponge  # noqa: E402
 
 
 class FakeClient:
@@ -61,7 +61,7 @@ class FakeClient:
         return self.ready_results.pop(0)
 
     def deliver_and_launch(self, text, request_id=None, session=None,
-                           when='step', source='hex-sponge', timeout=None):
+                           when='step', source='squid-sponge', timeout=None):
         self.deliver_and_launch_calls.append(
             {'text': text, 'request_id': request_id, 'session': session})
         if self.deliver_and_launch_results is not None:
@@ -84,7 +84,7 @@ class FakeClient:
         return self.session
 
     def send(self, text, request_id=None, when='step', session=None,
-             instance=None, source='hex-sponge', timeout=None):
+             instance=None, source='squid-sponge', timeout=None):
         self.sends.append({'text': text, 'request_id': request_id,
                            'when': when, 'session': session,
                            'instance': instance})
@@ -124,7 +124,7 @@ class ControllerHarness(unittest.TestCase):
         self.logs = []
         self.mode_is_squid = True
         self.stop_result = (0, 'transcript text\n', '')
-        self.controller = hex_sponge.DeliveryController(
+        self.controller = squid_sponge.DeliveryController(
             stop_hex=lambda: self.stop_result,
             client=self.client,
             outbox_path=self.outbox,
@@ -359,7 +359,7 @@ class PartialClientSeamTests(ControllerHarness):
         # no launch seams) and rebuild the controller around it.
         self.client = self.LegacyClient()
         self.client.instances = []  # zero live instances -> launch path
-        self.controller = hex_sponge.DeliveryController(
+        self.controller = squid_sponge.DeliveryController(
             stop_hex=lambda: self.stop_result,
             client=self.client,
             outbox_path=self.outbox,
@@ -393,7 +393,7 @@ class PartialClientSeamTests(ControllerHarness):
 
 class FinishCaptureTests(ControllerHarness):
     def test_no_speech_exit_4_no_outbox_entry(self):
-        self.stop_result = (hex_sponge.DeliveryController.NO_SPEECH_EXIT, '', 'no speech detected')
+        self.stop_result = (squid_sponge.DeliveryController.NO_SPEECH_EXIT, '', 'no speech detected')
         label = self.controller.finish_capture()
         self.assertEqual(label, 'idle')
         self.assertEqual(read_outbox(self.outbox), [])
@@ -441,10 +441,10 @@ class LegacyOutboxTests(unittest.TestCase):
 
     def test_legacy_statuses_recognized(self):
         for entry in read_outbox(self.outbox):
-            self.assertIn(entry['status'], hex_sponge.LEGACY_STATUSES)
+            self.assertIn(entry['status'], squid_sponge.LEGACY_STATUSES)
 
     def test_update_does_not_touch_or_delete_legacy_entries(self):
-        updated = hex_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
+        updated = squid_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
         self.assertFalse(updated)  # no matching new entry yet
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 2)
@@ -453,9 +453,9 @@ class LegacyOutboxTests(unittest.TestCase):
         self.assertNotIn('new-req-id', json.dumps(entries))
 
     def test_new_entry_update_preserves_legacy_lines(self):
-        hex_sponge.append_outbox({'timestamp': 1.0, 'request_id': 'new-req-id',
+        squid_sponge.append_outbox({'timestamp': 1.0, 'request_id': 'new-req-id',
                                   'text': 'fresh', 'status': 'sending'}, self.outbox)
-        hex_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
+        squid_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 3)
         by_id = {e.get('request_id'): e for e in entries if e.get('request_id')}
@@ -467,7 +467,7 @@ class LegacyOutboxTests(unittest.TestCase):
     def test_controller_never_replays_legacy(self):
         """A fresh capture appends its own entry; legacy lines stay as-is."""
         client = FakeClient()
-        controller = hex_sponge.DeliveryController(
+        controller = squid_sponge.DeliveryController(
             stop_hex=lambda: (0, 'brand new\n', ''),
             client=client, outbox_path=self.outbox,
             mode_check=lambda: True)

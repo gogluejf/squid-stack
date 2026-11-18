@@ -1,8 +1,8 @@
 {
-  "plan_name": "hex-companion",
+  "plan_name": "squid-companion",
   "title": "Hex Companion \u2014 Wear OS presentation remote",
   "why": "Control laptop microphone dictation from Pixel Watch through paired phone and Tailscale.",
-  "outcomes": "Acknowledged hold-to-record, no paste/focus stealing, shared Squid queue delivery, safe disconnects, documented two-APK deployment. Design: ../../../hex-companion/DESIGN.md.",
+  "outcomes": "Acknowledged hold-to-record, no paste/focus stealing, shared Squid queue delivery, safe disconnects, documented two-APK deployment. Design: ../../../squid-companion/DESIGN.md.",
   "milestones": [
     {
       "number": "1",
@@ -19,14 +19,14 @@
           "name": "Extract shared capture ownership",
           "type": "feature",
           "what": "Move reusable capture operations into a local coordinator shared by Sponge and Companion.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "~ hex-enter/hex_sponge.py",
-            "+ hex-enter/capture_control.py",
-            "+ hex-enter/test_capture_control.py"
+            "~ squid-tray/hex_sponge.py",
+            "+ squid-tray/capture_control.py",
+            "+ squid-tray/test_capture_control.py"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Keep native Hex shortcut and ENTER behavior unchanged; remote start only in SQUID mode.",
@@ -36,7 +36,7 @@
             "Mode changes, repeated gestures, no speech, start/stop failure and shutdown tested with fake Hex CLI."
           ],
           "verify": [
-            "python3 -m unittest discover -s hex-enter -p \"test_*.py\""
+            "python3 -m unittest discover -s squid-tray -p \"test_*.py\""
           ]
         },
         {
@@ -44,14 +44,14 @@
           "name": "Implement private bridge with lease-safe protocol",
           "type": "feature",
           "what": "Add loopback-only control API and authenticated Tailscale Serve setup with explicit receipts.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "+ hex-companion/bridge/server.py",
-            "+ hex-companion/tests/test_bridge.py",
-            "+ hex-companion/install.sh"
+            "+ squid-companion/bridge/server.py",
+            "+ squid-companion/tests/test_bridge.py",
+            "+ squid-companion/install.sh"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Strict version/IDs/size/rate/deadline validation; revocable token and private files; normal certificate validation.",
@@ -62,8 +62,8 @@
             "Real-time ack reflects laptop state, not merely relay receipt; metadata logs exclude transcript/token."
           ],
           "verify": [
-            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
-            "bash -n hex-companion/install.sh"
+            "python3 -m unittest discover -s squid-companion/tests -p \"test_*.py\"",
+            "bash -n squid-companion/install.sh"
           ]
         }
       ]
@@ -83,13 +83,13 @@
           "name": "Build paired apps and presentation relay spike",
           "type": "feature",
           "what": "Create phone/wear/protocol Gradle modules and prove Data Layer plus Tailscale relay on actual devices.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "+ hex-companion/android/",
-            "+ hex-companion/README.md"
+            "+ squid-companion/android/",
+            "+ squid-companion/README.md"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Verify current official Wear/Android SDK documentation before selecting versions and foreground-service type.",
@@ -100,7 +100,7 @@
             "ADB/SDK prerequisites and explicit device pairing documented; no unsupported guessed API calls."
           ],
           "verify": [
-            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "cd squid-companion/android && ./gradlew test assembleDebug",
             "Manual: paired watch/phone relay with phone screen off and laptop fake capture"
           ]
         },
@@ -109,14 +109,14 @@
           "name": "Add hold gesture and acknowledged watch states",
           "type": "feature",
           "what": "Implement octopus press/release UI, haptics and correlation-safe state updates.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "~ hex-companion/android/wear/",
-            "~ hex-companion/android/phone/",
-            "~ hex-companion/android/protocol/"
+            "~ squid-companion/android/wear/",
+            "~ squid-companion/android/phone/",
+            "~ squid-companion/android/protocol/"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Press-down starts immediately; release stops; touch cancellation/background cancels; quick release during starting is safe.",
@@ -127,7 +127,7 @@
             "No permanent wake lock; screen-off/interruption and two-controller cases tested."
           ],
           "verify": [
-            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "cd squid-companion/android && ./gradlew test assembleDebug",
             "Manual: 30 gestures including short tap, cancellation and disconnect"
           ]
         },
@@ -136,16 +136,16 @@
           "name": "Connect Squid receipts and finish deployment",
           "type": "feature",
           "what": "Integrate existing queue client outcomes and document personal two-APK installation and upgrades.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "~ hex-companion/bridge/server.py",
-            "~ hex-companion/android/phone/",
-            "~ hex-companion/android/wear/",
-            "~ hex-companion/install.sh",
-            "~ hex-companion/README.md"
+            "~ squid-companion/bridge/server.py",
+            "~ squid-companion/android/phone/",
+            "~ squid-companion/android/wear/",
+            "~ squid-companion/install.sh",
+            "~ squid-companion/README.md"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Reuse queued-input normal-TUI launcher and exact target policy; no second launcher or terminal title matching.",
@@ -156,9 +156,9 @@
             "Sponge and keyboard behavior still work; remote failures never paste anywhere."
           ],
           "verify": [
-            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
-            "bash -n hex-companion/install.sh",
-            "cd hex-companion/android && ./gradlew test assembleDebug"
+            "python3 -m unittest discover -s squid-companion/tests -p \"test_*.py\"",
+            "bash -n squid-companion/install.sh",
+            "cd squid-companion/android && ./gradlew test assembleDebug"
           ]
         },
         {
@@ -166,14 +166,14 @@
           "name": "Validate presentation reliability and document measured limits",
           "type": "feature",
           "what": "Run the real-device latency and failure matrix and record results before calling the tool presentation-ready.",
-          "why": "Implement the verified contract in ../../../hex-companion/DESIGN.md without duplicated capture or unsafe delivery.",
+          "why": "Implement the verified contract in ../../../squid-companion/DESIGN.md without duplicated capture or unsafe delivery.",
           "files": [
-            "+ hex-companion/VALIDATION.md",
-            "~ hex-companion/tests/",
-            "~ hex-companion/android/"
+            "+ squid-companion/VALIDATION.md",
+            "~ squid-companion/tests/",
+            "~ squid-companion/android/"
           ],
           "snippet": [
-            "// See hex-companion/DESIGN.md; API names are proposed until implemented."
+            "// See squid-companion/DESIGN.md; API names are proposed until implemented."
           ],
           "acceptance": [
             "Measure warm press/start ack and release/stop ack separately from transcription; target p95 <=500 ms over 30 gestures, report actual results.",
@@ -184,8 +184,8 @@
             "No paid model calls needed for protocol tests; no automatic commits."
           ],
           "verify": [
-            "python3 -m unittest discover -s hex-companion/tests -p \"test_*.py\"",
-            "cd hex-companion/android && ./gradlew test assembleDebug",
+            "python3 -m unittest discover -s squid-companion/tests -p \"test_*.py\"",
+            "cd squid-companion/android && ./gradlew test assembleDebug",
             "Manual: execute DESIGN.md real-device matrix and record measured outcomes"
           ]
         }

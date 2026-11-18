@@ -1,7 +1,7 @@
 # Hex Companion — design
 
 Status: planned, not implemented or device-tested. 2026-11-17.
-Location: stt-tts repository; proposed app folder `hex-companion/`.
+Location: squid-stack repository; proposed app folder `squid-companion/`.
 Owner devices: Pixel Watch 2 paired to Android Pixel phone; phone and laptop use Tailscale. Watch has no cellular requirement. Laptop microphone captures the speaker; no watch/phone audio recording or streaming.
 
 ## Goal
@@ -12,7 +12,7 @@ This is practical native Android/Wear OS development, but NOT a one-script deplo
 
 ## Architecture
 
-Watch app (Kotlin, Compose for Wear OS) → Wear OS Data Layer MessageClient → paired phone app (Kotlin) → authenticated HTTPS over phone Tailscale → laptop bridge → LOCAL hex-enter capture coordinator → Hex CLI → shared Squid submission client.
+Watch app (Kotlin, Compose for Wear OS) → Wear OS Data Layer MessageClient → paired phone app (Kotlin) → authenticated HTTPS over phone Tailscale → laptop bridge → LOCAL squid-tray capture coordinator → Hex CLI → shared Squid submission client.
 
 Use the supported Wear Data Layer APIs; verify current SDK/library versions and lifecycle requirements against official documentation during implementation. Message delivery/task success is NOT acknowledgement that laptop recording started. Applications on watch and phone must share package identity/signing requirements for Data Layer communication; two modules/variants installed on different devices with matching application ID and signing certificate. Verify this in the first device spike.
 
@@ -22,7 +22,7 @@ Laptop API: bridge binds LOOPBACK only. Preferred TLS exposure is Tailscale Serv
 
 ## Shared capture ownership — prerequisite
 
-Keyboard and remote control must call ONE hex-enter capture coordinator, not independent `hex dictation start/stop` subprocesses. Extract reusable operations from `hex-enter/hex_sponge.py`; bridge is a transport adapter only. Suggested new local control socket owned by hex-enter with UID/file permissions; no external HTTP goroutine manipulates GTK.
+Keyboard and remote control must call ONE squid-tray capture coordinator, not independent `hex dictation start/stop` subprocesses. Extract reusable operations from `squid-tray/squid_sponge.py`; bridge is a transport adapter only. Suggested new local control socket owned by squid-tray with UID/file permissions; no external HTTP goroutine manipulates GTK.
 
 Coordinator owns a capture ID, owner device/client, lifecycle, terminal outcome and pending submission UUID. States: idle → starting → recording → stopping → transcribing → submitting → accepted/error; cancel is explicit. Serialize transitions. Never allow two recordings at once; return busy to the other controller. Observe native Hex activity and refuse to take over another recording. Stop/cancel can affect ONLY the matching owned capture, never an unrelated native Hex session.
 
@@ -72,7 +72,7 @@ Robustness matrix: phone screen off, watch Bluetooth vs Wi-Fi connectivity, phon
 
 Proposed layout:
 ```
-hex-companion/
+squid-companion/
   README.md
   android/
     settings.gradle.kts
@@ -92,7 +92,7 @@ Observed environment: Java is on PATH; adb and gradle were NOT found on PATH. An
 
 First deployment: install Android Studio/SDK/platform-tools as needed, enable developer mode/ADB on phone and wireless debugging on watch. Pair each via its current UI, select explicit adb serial, install phone and watch APKs separately. Wireless-debug pairing and install ports can differ/change; never hardcode them. Android Studio or documented `adb -s SERIAL install -r APK` is sufficient for personal sideloading; Play Store publication unnecessary. Preserve signing key for upgrades; debug builds first, private signed release later. Keep both installed apps matched on updates.
 
-Laptop setup remains separate `hex-companion/install.sh`, integrating with existing hex-enter install instead of duplicating files. Configure endpoint/credential once in phone, select paired watch, start presentation mode, then verify start/stop/ack. Auto-reconnect transport but do not auto-resume mic capture. Setup reports missing SDK/Tailscale/Hex prerequisites, never silently sudo-installs or exposes ports.
+Laptop setup remains separate `squid-companion/install.sh`, integrating with existing squid-tray install instead of duplicating files. Configure endpoint/credential once in phone, select paired watch, start presentation mode, then verify start/stop/ack. Auto-reconnect transport but do not auto-resume mic capture. Setup reports missing SDK/Tailscale/Hex prerequisites, never silently sudo-installs or exposes ports.
 
 ## Implementation sequence / stop gates
 
@@ -101,4 +101,4 @@ Laptop setup remains separate `hex-companion/install.sh`, integrating with exist
 3. Phone/watch vertical spike on real devices: press/release + acknowledged recording, phone screen off. Verify current Android service restrictions and Data Layer pairing rules before expanding UI.
 4. Finish state UI, outbox receipt feedback, terminal auto-launch reuse, deployment scripts/docs and failure testing.
 
-No large framework, no audio transport, no assistant agent on phone/watch, no bypassing Squid authorization. This plan creates no APK or running listener now. Implementation is not done until repeated real-device testing passes. Preserve current uncommitted hex-enter work and require explicit permission before commits.
+No large framework, no audio transport, no assistant agent on phone/watch, no bypassing Squid authorization. This plan creates no APK or running listener now. Implementation is not done until repeated real-device testing passes. Preserve current uncommitted squid-tray work and require explicit permission before commits.

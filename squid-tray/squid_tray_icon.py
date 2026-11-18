@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""hex-enter-tray: top-bar icon for the hex-enter daemon.
+"""squid-tray-tray: top-bar icon for the squid-tray daemon.
 
 Three modes, selected from the right-click menu:  OFF / ENTER / SQUID
   off    : dark hexagon + red outline — does nothing
   enter  : green hexagon — presses Enter after each dictation
   squid  : orange squid — sponge delivers the transcript to Squid-OS's queue
 
-Mode state lives in ~/.config/hex-enter/mode (single source of truth; the
+Mode state lives in ~/.config/squid-tray/mode (single source of truth; the
 legacy "enabled" file is only kept in sync for old tooling). The mode file
 is polled every second so external changes (CLI, other tools) reflect live.
 Right-click menu: status, mode selection, delay presets (ENTER mode), quit.
@@ -22,7 +22,7 @@ gi.require_version("AyatanaAppIndicator3", "0.1")
 from gi.repository import Gtk, Gdk, AyatanaAppIndicator3, GLib  # noqa: E402
 
 HOME = os.path.expanduser("~")
-STATE_DIR = os.path.join(HOME, ".config", "hex-enter")
+STATE_DIR = os.path.join(HOME, ".config", "squid-tray")
 MODE_FILE = os.path.join(STATE_DIR, "mode")
 ENABLED_LEGACY = os.path.join(STATE_DIR, "enabled")
 DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
@@ -33,8 +33,8 @@ LABEL = {"off": "OFF", "enter": "ENTER", "squid": "SQUID"}
 
 
 def _icon_path(mode: str) -> str:
-    name = {"off": "hex-enter-off.svg", "enter": "hex-enter-on.svg",
-            "squid": "hex-enter-squid.png"}[mode]
+    name = {"off": "squid-tray-off.svg", "enter": "squid-tray-on.svg",
+            "squid": "squid-tray-squid.png"}[mode]
     return os.path.join(ICON_DIR, name)
 
 
@@ -71,7 +71,7 @@ def delay_ms() -> int:
 class Tray:
     def __init__(self):
         self.indicator = AyatanaAppIndicator3.Indicator.new(
-            "hex-enter", "hex-enter", AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS
+            "squid-tray", "squid-tray", AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS
         )
         self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
 
@@ -122,10 +122,10 @@ class Tray:
 
     def refresh(self):
         mode = get_mode()
-        self.indicator.set_icon_full(_icon_path(mode), f"hex-enter ({LABEL[mode]})")
+        self.indicator.set_icon_full(_icon_path(mode), f"squid-tray ({LABEL[mode]})")
         self.indicator.set_label("", "")
         extra = f" · {delay_ms()} ms" if mode == "enter" else ""
-        self.status_item.set_label(f"hex-enter: {LABEL[mode]}{extra}")
+        self.status_item.set_label(f"squid-tray: {LABEL[mode]}{extra}")
         for m, item in self.mode_items.items():
             mark = "•  " if m == mode else "   "
             item.set_label(f"{mark}{m.upper():<5}")
@@ -146,7 +146,7 @@ class Tray:
 
 def main():
     if not Gdk.Display.get_default():
-        print("hex-enter-tray: no display available (DISPLAY/WAYLAND_DISPLAY missing)", file=sys.stderr)
+        print("squid-tray-tray: no display available (DISPLAY/WAYLAND_DISPLAY missing)", file=sys.stderr)
         sys.exit(1)
     Gtk.init(None)
     Tray()

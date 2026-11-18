@@ -29,7 +29,7 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 DEFAULT_TIMEOUT = 15.0
-SOURCE = 'hex-sponge'
+SOURCE = 'squid-sponge'
 
 # Launch/readiness tuning (task 3.2) — no magic numbers at call sites.
 LAUNCH_LOCK_NAME = 'tui-launch.lock'   # per-user flock inside the runtime dir

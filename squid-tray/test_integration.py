@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hex_sponge  # noqa: E402
+import squid_sponge  # noqa: E402
 import squid_client  # noqa: E402
 
 # Fake CLI: canned outcomes keyed by request id. Replies use protocol
@@ -91,7 +91,7 @@ class IntegrationHarness(unittest.TestCase):
         self.closed = 0
         self.logs = []
         self.stop_result = (0, 'integration transcript\n', '')
-        self.controller = hex_sponge.DeliveryController(
+        self.controller = squid_sponge.DeliveryController(
             stop_hex=lambda: self.stop_result,
             client=squid_client,          # REAL client, fake CLI behind it
             outbox_path=self.outbox,
@@ -161,7 +161,7 @@ class CaptureToQueueTests(IntegrationHarness):
 
     def test_no_speech_exit_4_sends_nothing(self):
         self.live_socket('inst-a')
-        self.stop_result = (hex_sponge.DeliveryController.NO_SPEECH_EXIT, '',
+        self.stop_result = (squid_sponge.DeliveryController.NO_SPEECH_EXIT, '',
                             'no speech detected')
         label = self.finish_capture()
         self.assertEqual(label, 'idle')
@@ -184,7 +184,7 @@ class CaptureToQueueTests(IntegrationHarness):
         self.addCleanup(lambda: setattr(squid_client, 'send', real_send))
         label = self.deliver('flaky capture')
         self.assertEqual(label, 'Queued')  # receipt query confirmed it
-        self.assertEqual(len(seen_ids), hex_sponge.DeliveryController.MAX_ATTEMPTS)
+        self.assertEqual(len(seen_ids), squid_sponge.DeliveryController.MAX_ATTEMPTS)
         self.assertEqual(len(set(seen_ids)), 1, 'every retry reuses one stable id')
         entry = self.read_outbox()[0]
         self.assertEqual(entry['status'], 'queued')

@@ -15,14 +15,19 @@ defaults are configurable; a voice can drive either language.
 HTTP API (127.0.0.1 only):
   GET  /health            → readiness per language
   GET  /voices            → defaults + available catalog names
-  POST /tts               → audio/wav (complete file, Content-Length)
+  POST /tts               → audio/wav, complete file with a CORRECT header
        body: {"text":"...","language":"auto|english|french","voice":"anna"}
   GET  /tts?text=..&language=auto&voice=..   → same, shell-friendly
+  POST /tts/raw           → TRUE STREAMING: raw PCM (no WAV header), chunked,
+                            forwarded as generated — first audio ~0.3 s after
+                            the request. Sample rate in X-Tts-Sample-Rate.
+                            Pipe to: aplay -r <sr> -f S16_LE -c 1
   POST /detect            → {"language":"fr|en|null","scores":{...}}
 
-The server generates the whole utterance first (~1.9x real-time on this
-machine), then sends one correct WAV file — header sizes are always valid,
-so `curl -o file.wav`, aplay, and any player just work.
+/tts generates the whole utterance first (~1.9x real-time on this machine),
+then sends one valid WAV file — header sizes are always correct, so
+`curl -o file.wav`, aplay, and any player just work. Use /tts/raw when you
+want audio to start while generation is still running.
 """
 import argparse
 import json
@@ -41,7 +46,7 @@ VOICE_DIR = Path(__file__).resolve().parent / "voices"
 
 # Per-language default voices (catalog names). French defaults to a native
 # French voice so auto-detected French never gets an English accent.
-DEFAULT_VOICES = {"english": "anna", "french": "estelle"}
+DEFAULT_VOICES = {"english": "jane", "french": "jane"}
 
 # ─────────────────────────── language detection ────────────────────────────
 # Deterministic scorer for exactly two languages. Same text → same answer.
@@ -266,16 +271,62 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, json.JSONDecodeError) as e:
                 self._json(400, {"error": str(e)})
             return
-        if p != "/tts":
+        if p not in ("/tts", "/tts/raw"):
             self._json(404, {"error": "not found"})
             return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
-            self._tts(body.get("text", ""), body.get("language", "auto"),
-                      body.get("voice"))
+            if p == "/tts/raw":
+                self._tts_raw(body.get("text", ""), body.get("language", "auto"),
+                              body.get("voice"))
+            else:
+                self._tts(body.get("text", ""), body.get("language", "auto"),
+                          body.get("voice"))
         except (ValueError, json.JSONDecodeError) as e:
             self._json(400, {"error": str(e)})
+
+    def _tts_raw(self, text: str, language: str, voice: str | None):
+        """True streaming: RAW PCM (no WAV header), chunked, as generated.
+
+        First audio reaches the client ~0.3 s after the request. Clients pipe
+        it straight to a raw-PCM player (aplay -r <sr> -f S16_LE -c 1). The
+        sample rate is advertised in X-Tts-Sample-Rate.
+        """
+        if not text.strip():
+            self._json(400, {"error": "empty text"})
+            return
+        try:
+            lang, detected, scores = resolve_requested_lang(
+                language, text, backend.default_language)
+        except ValueError as e:
+            self._json(400, {"error": str(e)})
+            return
+        try:
+            sr = int(backend.models[lang].sample_rate) if lang in backend.models else 24000
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Tts-Language", lang)
+            self.send_header("X-Tts-Sample-Rate", str(sr))
+            if detected:
+                self.send_header("X-Tts-Detected", detected)
+            self.end_headers()
+            total = 0
+            for pcm, rate in backend.stream(text, lang, voice):
+                self._chunk(pcm)
+                total += len(pcm)
+            self._chunk(b"")  # terminate chunked response
+            print(f"squid-tts: tts/raw lang={lang} detected={detected} "
+                  f"scores={scores or '-'} bytes={total}", flush=True)
+        except (ValueError, RuntimeError) as e:
+            try:
+                self._json(400 if isinstance(e, ValueError) else 503,
+                           {"error": str(e)})
+            except Exception:
+                pass
+        except BrokenPipeError:
+            pass  # client stopped listening (interrupt) — normal
 
     def _tts(self, text: str, language: str, voice: str | None):
         if not text.strip():
@@ -290,24 +341,28 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", "audio/wav")
+            self.send_header("Transfer-Encoding", "chunked")
             self.send_header("X-Tts-Language", lang)
             if detected:
                 self.send_header("X-Tts-Detected", detected)
             self.end_headers()
-            # No header up front: the total size is unknown until generation
-            # finishes. Buffer PCM, then send one correct 44-byte WAV header
-            # followed by the full body (Content-Length). Audio still starts
-            # ~0.3 s after the call — generation runs at ~1.9x real-time.
+            # STREAMING with a CORRECT header: generate into memory (fast —
+            # ~1.9x real-time), then send one valid 44-byte WAV header plus the
+            # full body as a single chunked payload. The header's data size is
+            # real this time (last night's zero-size header made players read
+            # zero frames and play silence). Clients see the complete file
+            # within generation time + a few ms.
             pcm_parts = []
             sr = 24000
+            total = 0
             for chunk, rate in backend.stream(text, lang, voice):
-                pcm_parts.append(chunk)
                 sr = rate
-            pcm = b"".join(pcm_parts)
-            header = wav_header(len(pcm), sr)
-            self.send_header("Content-Length", str(len(header) + len(pcm)))
-            self.wfile.write(header + pcm)
-            self.wfile.flush()
+                pcm_parts.append(chunk)
+                total += len(chunk)
+            self._chunk(wav_header(total, sr))
+            for chunk in pcm_parts:
+                self._chunk(chunk)
+            self._chunk(b"")  # terminate chunked response
             print(f"squid-tts: tts lang={lang} detected={detected} "
                   f"scores={scores or '-'} bytes={total}", flush=True)
         except (ValueError, RuntimeError) as e:

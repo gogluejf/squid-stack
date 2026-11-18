@@ -59,6 +59,82 @@ def join_text(args) -> str:
     return " ".join(args.text).strip()
 
 
+def cmd_speak_raw(args):
+    """Stream RAW PCM (no WAV header) from /tts/raw — true streaming.
+
+    The server emits chunks as they are generated; by default they go
+    straight to aplay (first audio ~0.3 s after the call). With -o, chunks
+    are written to a WAV file AS THEY ARRIVE — the header is patched at the
+    end, so the file is complete when the stream ends.
+    """
+    text = join_text(args)
+    if not text:
+        die("no text (give TEXT... or use --stdin)", 2)
+    lang = {"en": "english", "fr": "french"}.get(args.language, args.language)
+    payload = {"text": text, "language": lang}
+    if args.voice:
+        payload["voice"] = args.voice
+
+    if not args.quiet:
+        mode = f"→ {args.output}" if args.output else "(raw stream)"
+        print(f"squid-tts-say: {args.server} {lang} {mode}"
+              + (f", voice={args.voice}" if args.voice else ""), file=sys.stderr)
+
+    try:
+        resp = post(f"{args.server}/tts/raw", payload)
+    except urllib.error.HTTPError as e:
+        die(f"server error {e.code}: {e.read().decode(errors='replace').strip()}", 3)
+    except urllib.error.URLError as e:
+        die(f"cannot reach {args.server} ({e.reason}) — is the squid-tts service up?", 3)
+
+    sr = int(resp.headers.get("X-Tts-Sample-Rate", SAMPLE_RATE))
+
+    if args.output:
+        # Stream into a real WAV file: placeholder header now, patched at end.
+        tmp = args.output + ".part"
+        with open(tmp, "wb") as f:
+            f.write(wav_header_bytes(0, sr))
+            written = 0
+            while True:
+                b = resp.read(65536)
+                if not b:
+                    break
+                f.write(b)
+                written += len(b)
+            f.seek(0)
+            f.write(wav_header_bytes(written, sr))
+        os.replace(tmp, args.output)
+        if not args.quiet:
+            print(f"squid-tts-say: saved {args.output} ({written} bytes PCM)",
+                  file=sys.stderr)
+        return
+
+    if not shutil.which("aplay"):
+        die("aplay not found — install alsa-utils, or use -o to save a file", 2)
+    player = subprocess.Popen(
+        ["aplay", "-q", "-r", str(sr), "-f", "S16_LE", "-c", "1"],
+        stdin=subprocess.PIPE)
+    try:
+        shutil.copyfileobj(resp, player.stdin)
+    except BrokenPipeError:
+        pass  # user interrupted playback — normal
+    finally:
+        try:
+            player.stdin.close()
+        except BrokenPipeError:
+            pass
+    rc = player.wait()
+    if rc != 0:
+        die(f"player exited {rc}", 3)
+
+
+def wav_header_bytes(data_size: int, sr: int) -> bytes:
+    import struct
+    return (b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVEfmt "
+            + struct.pack("<IHHIIHH", 16, 1, 1, sr, sr * 2, 2, 16)
+            + b"data" + struct.pack("<I", data_size))
+
+
 def cmd_speak(args):
     text = join_text(args)
     if not text:
@@ -162,7 +238,7 @@ def main():
     # Intercept BEFORE argparse: if no known subcommand appears among the
     # leading flags/words, "say" was implied (squid-tts-say -v x hello ==
     # squid-tts-say say -v x hello). Scan to the first non-flag token.
-    known_first = {"say", "voices", "detect", "status"}
+    known_first = {"say", "raw", "voices", "detect", "status"}
     has_sub = False
     for a in sys.argv[1:]:
         if a.startswith("-"):
@@ -199,6 +275,15 @@ def main():
     p_say.add_argument("-o", "--output", help="save WAV to FILE instead of playing")
     add_globals(p_say)
     p_say.set_defaults(fn=cmd_speak)
+
+    p_raw = sub.add_parser("raw", help="true streaming: raw PCM to aplay as it is generated")
+    p_raw.add_argument("text", nargs="*", help="text to speak")
+    p_raw.add_argument("--stdin", action="store_true", help="read text from stdin")
+    p_raw.add_argument("-v", "--voice", help="voice name (see `voices`)")
+    p_raw.add_argument("-l", "--language", default="auto", help="auto | en | fr")
+    p_raw.add_argument("-o", "--output", help="save WAV to FILE instead of playing")
+    add_globals(p_raw)
+    p_raw.set_defaults(fn=cmd_speak_raw)
 
     p_voices = sub.add_parser("voices", help="list available voices + defaults")
     add_globals(p_voices)

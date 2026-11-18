@@ -69,8 +69,20 @@ fetch_voice anna       "vctk/p228_023_enhanced.wav"
 fetch_voice bill_boerst "voice-zero/bill_boerst.wav"
 
 echo "→ Deploying server + systemd unit..."
+# The service must run with the interpreter that owns pocket-tts:
+# uv's isolated tool env when uv was used, the fallback venv otherwise.
+if [ "$USE_UV" = 1 ]; then
+    TTS_PY="$HOME/.local/share/uv/tools/pocket-tts/bin/python"
+else
+    TTS_PY="$VENV/bin/python"
+fi
+[ -x "$TTS_PY" ] || die "pocket-tts interpreter not found at $TTS_PY — install step failed?"
 install -Dm755 "$SCRIPT_DIR/squid_tts_server.py" "$BIN_LINK"
-install -Dm644 "$SCRIPT_DIR/squid-tts.service" "$HOME/.config/systemd/user/squid-tts.service"
+mkdir -p "$HOME/.local/bin/voices"
+cp -f "$SCRIPT_DIR"/voices/*.wav "$HOME/.local/bin/voices/" 2>/dev/null || true
+# Render the unit with the resolved interpreter (template ships __TTS_PY__).
+sed "s|__TTS_PY__|$TTS_PY|" "$SCRIPT_DIR/squid-tts.service" \
+    > "$HOME/.config/systemd/user/squid-tts.service"
 systemctl --user daemon-reload
 
 echo "→ Pre-downloading model weights (english + french; one-time)..."

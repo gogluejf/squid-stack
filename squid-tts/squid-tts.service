@@ -19,7 +19,7 @@ Description=squid-tts local TTS server (Pocket TTS, EN+FR resident)
 After=network.target
 
 [Service]
-ExecStart=%h/.local/bin/squid_tts_server.py --host 127.0.0.1 --port 8811
+ExecStart=__TTS_PY__ %h/.local/bin/squid_tts_server.py --host 127.0.0.1 --port 8811
 Restart=on-failure
 RestartSec=3
 # Model weights live in the HF cache; give first-boot load room.

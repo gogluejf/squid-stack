@@ -80,6 +80,18 @@ def runtime_dir():
     return Path.home() / '.run' / 'squid-os'
 
 
+def _resolve_runtime_dir(override=None):
+    """Resolve the runtime dir for discovery.
+
+    Accepts an explicit path (str/Path) or falls back to the default
+    location. Never calls the override — a None or malformed value degrades
+    to the default instead of crashing the delivery worker.
+    """
+    if override:
+        return Path(override)
+    return runtime_dir()
+
+
 def _parse_reply(stdout):
     """Parse the JSON reply from CLI stdout; None when absent/malformed.
 
@@ -126,7 +138,7 @@ def find_instances(runtime_dir=None):
     A descriptor file counts as live only if its .sock is actually
     connectable — stale files left by dead TUIs fail the probe.
     """
-    base = Path(runtime_dir) if runtime_dir is not None else runtime_dir()
+    base = _resolve_runtime_dir(runtime_dir)
     live = []
     if not base.is_dir():
         return live
@@ -270,7 +282,7 @@ def _default_spawn(argv, cwd=None):
 
 
 def _lock_path(runtime_dir=None):
-    base = Path(runtime_dir) if runtime_dir is not None else runtime_dir()
+    base = _resolve_runtime_dir(runtime_dir)
     base.mkdir(parents=True, exist_ok=True)
     return base / LAUNCH_LOCK_NAME
 

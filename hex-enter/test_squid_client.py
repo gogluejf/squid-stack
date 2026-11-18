@@ -422,5 +422,25 @@ class DeliverAndLaunchTests(FakeCliMixin, unittest.TestCase):
         self.assertEqual(argv[argv.index('--id') + 1], 'uncertain-id')
 
 
+class RuntimeDirResolutionTests(unittest.TestCase):
+    """find_instances must never crash the delivery worker on odd overrides."""
+
+    def test_none_override_uses_default_dir(self):
+        # No crash, returns a list (empty is fine in the test env).
+        instances = squid_client.find_instances(None)
+        self.assertIsInstance(instances, list)
+
+    def test_explicit_temp_dir_returns_empty_list(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(squid_client.find_instances(tmp), [])
+
+    def test_resolve_helper_prefers_override(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            from pathlib import Path
+            self.assertEqual(squid_client._resolve_runtime_dir(tmp), Path(tmp))
+
+
 if __name__ == '__main__':
     unittest.main()

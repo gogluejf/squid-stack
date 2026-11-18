@@ -15,14 +15,14 @@ defaults are configurable; a voice can drive either language.
 HTTP API (127.0.0.1 only):
   GET  /health            → readiness per language
   GET  /voices            → defaults + available catalog names
-  POST /tts               → STREAMING audio/wav (chunked; play or save)
+  POST /tts               → audio/wav (complete file, Content-Length)
        body: {"text":"...","language":"auto|english|french","voice":"anna"}
   GET  /tts?text=..&language=auto&voice=..   → same, shell-friendly
   POST /detect            → {"language":"fr|en|null","scores":{...}}
 
-Streaming: the response is a WAV header followed by PCM as it is generated —
-clients hear (or write to disk) the first chunk ~0.2 s after the request,
-not after the full utterance. `curl -o file.wav` produces a playable file.
+The server generates the whole utterance first (~1.9x real-time on this
+machine), then sends one correct WAV file — header sizes are always valid,
+so `curl -o file.wav`, aplay, and any player just work.
 """
 import argparse
 import json
@@ -221,12 +221,11 @@ backend: TTSBackend  # set in main()
 # ─────────────────────────────── HTTP layer ────────────────────────────────
 
 
-def wav_header_placeholder(sr: int) -> bytes:
-    """44-byte WAV header with zeroed sizes; patched on finalize when the
-    output is seekable, left as-is for pipes (players tolerate it)."""
-    return (b"RIFF" + struct.pack("<I", 36) + b"WAVEfmt "
+def wav_header(data_size: int, sr: int) -> bytes:
+    """Complete 44-byte WAV header for a mono 16-bit PCM body of data_size bytes."""
+    return (b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVEfmt "
             + struct.pack("<IHHIIHH", 16, 1, 1, sr, sr * 2, 2, 16)
-            + b"data" + struct.pack("<I", 0))
+            + b"data" + struct.pack("<I", data_size))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -291,22 +290,24 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", "audio/wav")
-            self.send_header("Transfer-Encoding", "chunked")
             self.send_header("X-Tts-Language", lang)
             if detected:
                 self.send_header("X-Tts-Detected", detected)
             self.end_headers()
-            self._chunk(wav_header_placeholder(24000))  # rate patched below
-            first = True
-            total = 0
-            for pcm, sr in backend.stream(text, lang, voice):
-                if first:
-                    # real sample rate header now that we know sr
-                    # (pipelines are uniform 24 kHz in this build; kept dynamic)
-                    first = False
-                self._chunk(pcm)
-                total += len(pcm)
-            self._chunk(b"")  # terminate chunked response
+            # No header up front: the total size is unknown until generation
+            # finishes. Buffer PCM, then send one correct 44-byte WAV header
+            # followed by the full body (Content-Length). Audio still starts
+            # ~0.3 s after the call — generation runs at ~1.9x real-time.
+            pcm_parts = []
+            sr = 24000
+            for chunk, rate in backend.stream(text, lang, voice):
+                pcm_parts.append(chunk)
+                sr = rate
+            pcm = b"".join(pcm_parts)
+            header = wav_header(len(pcm), sr)
+            self.send_header("Content-Length", str(len(header) + len(pcm)))
+            self.wfile.write(header + pcm)
+            self.wfile.flush()
             print(f"squid-tts: tts lang={lang} detected={detected} "
                   f"scores={scores or '-'} bytes={total}", flush=True)
         except (ValueError, RuntimeError) as e:

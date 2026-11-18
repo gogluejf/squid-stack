@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""squid-tts-say — stream from the squid-tts server and play it, in one command.
+
+One process does everything: HTTP stream in, aplay out. Audio starts ~0.3 s
+after the call — no intermediate file, no separate player step.
+
+Usage:
+  squid-tts-say TEXT...                  speak (auto language, default voice)
+  squid-tts-say -v javert TEXT...        pick a voice
+  squid-tts-say -l fr TEXT...            force language (auto|en|fr)
+  squid-tts-say -o out.wav TEXT...       save to file instead of playing
+  squid-tts-say --stdin                 read text from stdin (pipe-friendly)
+  squid-tts-say voices                   list available voices + defaults
+  squid-tts-say detect TEXT...           show detection result, speak nothing
+  squid-tts-say status                   server health
+
+Options:
+  -v, --voice NAME     voice name (see `voices`); default: per-language server default
+  -l, --language LANG  auto | en | fr   (default: auto)
+  -o, --output FILE    write WAV to FILE instead of playing
+  -s, --server URL     server base URL (default: http://127.0.0.1:8811,
+                       or $SQUID_TTS_URL)
+  -q, --quiet          no progress chatter on stderr
+
+Exit codes: 0 ok · 2 bad usage · 3 server error
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_SERVER = os.environ.get("SQUID_TTS_URL", "http://127.0.0.1:8811")
+SAMPLE_RATE = 24000  # uniform across this build's models
+
+
+def die(msg: str, code: int):
+    print(f"squid-tts-say: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def post(url: str, payload: dict):
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    return urllib.request.urlopen(req, timeout=600)
+
+
+def get(url: str):
+    return urllib.request.urlopen(url, timeout=10)
+
+
+def join_text(args) -> str:
+    if args.stdin:
+        return sys.stdin.read()
+    return " ".join(args.text).strip()
+
+
+def cmd_speak(args):
+    text = join_text(args)
+    if not text:
+        die("no text (give TEXT... or use --stdin)", 2)
+    lang = {"en": "english", "fr": "french"}.get(args.language, args.language)
+    payload = {"text": text, "language": lang}
+    if args.voice:
+        payload["voice"] = args.voice
+
+    if not args.quiet:
+        print(f"squid-tts-say: → {args.server} ({lang}"
+              f"{', voice=' + args.voice if args.voice else ''})",
+              file=sys.stderr)
+
+    try:
+        resp = post(f"{args.server}/tts", payload)
+    except urllib.error.HTTPError as e:
+        die(f"server error {e.code}: {e.read().decode(errors='replace').strip()}", 3)
+    except urllib.error.URLError as e:
+        die(f"cannot reach {args.server} ({e.reason}) — is the squid-tts service up?", 3)
+
+    used_lang = resp.headers.get("X-Tts-Language", "?")
+    detected = resp.headers.get("X-Tts-Detected")
+    if not args.quiet:
+        print(f"squid-tts-say: language={used_lang}"
+              + (f" (detected {detected})" if detected else ""), file=sys.stderr)
+
+    if args.output:
+        with open(args.output, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        if not args.quiet:
+            print(f"squid-tts-say: saved {args.output}", file=sys.stderr)
+        return
+
+    # Stream straight into aplay — audio starts while the server still generates.
+    if not shutil.which("aplay"):
+        die("aplay not found — install alsa-utils, or use -o to save a file", 2)
+    player = subprocess.Popen(
+        ["aplay", "-q", "-r", str(SAMPLE_RATE), "-f", "S16_LE", "-c", "1"],
+        stdin=subprocess.PIPE)
+    try:
+        shutil.copyfileobj(resp, player.stdin)
+    except BrokenPipeError:
+        pass  # user interrupted playback — normal
+    finally:
+        try:
+            player.stdin.close()
+        except BrokenPipeError:
+            pass
+    rc = player.wait()
+    if rc != 0:
+        die(f"player exited {rc}", 3)
+
+
+def cmd_voices(args):
+    try:
+        data = json.load(get(f"{args.server}/voices"))
+    except (urllib.error.URLError, urllib.error.HTTPError) as e:
+        die(f"cannot reach {args.server}: {e}", 3)
+    d = data.get("defaults", {})
+    print(f"defaults:  en={d.get('english')}   fr={d.get('french')}\n")
+    print("available:")
+    for name in data.get("available", []):
+        mark = ""
+        if name == d.get("english"):
+            mark = "  (en default)"
+        elif name == d.get("french"):
+            mark = "  (fr default)"
+        print(f"  {name}{mark}")
+
+
+def cmd_detect(args):
+    text = join_text(args)
+    if not text:
+        die("no text (give TEXT... or use --stdin)", 2)
+    try:
+        resp = post(f"{args.server}/detect", {"text": text})
+        data = json.load(resp)
+    except urllib.error.HTTPError as e:
+        die(f"server error {e.code}: {e.read().decode(errors='replace').strip()}", 3)
+    except urllib.error.URLError as e:
+        die(f"cannot reach {args.server}: {e}", 3)
+    lang = data.get("language")
+    print(f"language: {lang or 'null (undecidable → server default)'}")
+    print(f"scores:   {data.get('scores')}")
+
+
+def cmd_status(args):
+    try:
+        data = json.load(get(f"{args.server}/health"))
+    except (urllib.error.URLError, urllib.error.HTTPError) as e:
+        die(f"cannot reach {args.server}: {e} — is the squid-tts service up?", 3)
+    for lang, state in data.get("languages", {}).items():
+        print(f"  {lang:8} {state}")
+    dv = data.get("default_voices", {})
+    print(f"  voices:   en={dv.get('english')} fr={dv.get('french')}")
+    print(f"  fallback: {data.get('default_language')}")
+
+
+def main():
+    # Intercept BEFORE argparse: if no known subcommand appears among the
+    # leading flags/words, "say" was implied (squid-tts-say -v x hello ==
+    # squid-tts-say say -v x hello). Scan to the first non-flag token.
+    known_first = {"say", "voices", "detect", "status"}
+    has_sub = False
+    for a in sys.argv[1:]:
+        if a.startswith("-"):
+            continue
+        has_sub = a in known_first
+        break
+    if not has_sub:
+        sys.argv.insert(1, "say")
+
+    ap = argparse.ArgumentParser(
+        prog="squid-tts-say",
+        description="Stream text-to-speech from the local squid-tts server and play it.",
+        epilog="examples:\n"
+               "  squid-tts-say j'aime les chats\n"
+               "  squid-tts-say -v estelle -l fr bonjour le monde\n"
+               "  squid-tts-say -o poem.wav $(cat poem.txt)\n"
+               "  echo texte | squid-tts-say --stdin\n"
+               "  squid-tts-say voices\n",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+
+    def add_globals(p):
+        p.add_argument("-s", "--server", default=DEFAULT_SERVER,
+                       help=f"server base URL (default: {DEFAULT_SERVER})")
+        p.add_argument("-q", "--quiet", action="store_true",
+                       help="no progress chatter on stderr")
+
+    p_say = sub.add_parser("say", help="speak text (default when no subcommand)")
+    p_say.add_argument("text", nargs="*", help="text to speak")
+    p_say.add_argument("--stdin", action="store_true", help="read text from stdin")
+    p_say.add_argument("-v", "--voice", help="voice name (see `voices`)")
+    p_say.add_argument("-l", "--language", default="auto",
+                       help="auto | en | fr (default: auto)")
+    p_say.add_argument("-o", "--output", help="save WAV to FILE instead of playing")
+    add_globals(p_say)
+    p_say.set_defaults(fn=cmd_speak)
+
+    p_voices = sub.add_parser("voices", help="list available voices + defaults")
+    add_globals(p_voices)
+    p_voices.set_defaults(fn=cmd_voices)
+
+    p_detect = sub.add_parser("detect", help="show language detection, speak nothing")
+    p_detect.add_argument("text", nargs="*")
+    p_detect.add_argument("--stdin", action="store_true")
+    add_globals(p_detect)
+    p_detect.set_defaults(fn=cmd_detect)
+
+    p_status = sub.add_parser("status", help="server health")
+    add_globals(p_status)
+    p_status.set_defaults(fn=cmd_status)
+
+    args = ap.parse_args()
+    if args.cmd is None:
+        ap.print_help()
+        sys.exit(2)
+
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

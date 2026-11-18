@@ -1,0 +1,29 @@
+# squid-tts — systemd user unit (local multilingual TTS server)
+# Deploy to: ~/.config/systemd/user/squid-tts.service
+#
+# One process holds BOTH the english and french Pocket TTS models resident in
+# RAM; language is a per-request parameter (no switch latency). Loopback only.
+#
+# Deploy (idempotent):
+#   install -Dm644 squid-tts.service ~/.config/systemd/user/squid-tts.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now squid-tts
+#
+# Ops:
+#   systemctl --user status squid-tts
+#   journalctl --user -u squid-tts -n 50
+#   curl -s localhost:8811/health
+
+[Unit]
+Description=squid-tts local TTS server (Pocket TTS, EN+FR resident)
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/squid_tts_server.py --host 127.0.0.1 --port 8811
+Restart=on-failure
+RestartSec=3
+# Model weights live in the HF cache; give first-boot load room.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

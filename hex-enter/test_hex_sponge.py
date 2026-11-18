@@ -331,6 +331,66 @@ class DeliverTests(ControllerHarness):
         self.assertIn('Failed: session_changed', self.states)
 
 
+class PartialClientSeamTests(ControllerHarness):
+    """A client missing the launch seams must fail visibly, never crash."""
+
+    class LegacyClient(FakeClient):
+        """Pre-3.2 client shape: discovery + send/status only. The 3.2 launch
+        seams (launch_tui/wait_for_ready) are absent; deliver_and_launch is a
+        plain unscoped send (what the controller falls back to)."""
+
+        def __init__(self):
+            super().__init__()
+            self.deliver_and_launch_calls = []
+            self.deliver_and_launch_results = None
+
+        def deliver_and_launch(self, text, request_id=None, session=None,
+                               *args, **kwargs):
+            self.deliver_and_launch_calls.append(
+                {'text': text, 'request_id': request_id, 'session': session})
+            if self.deliver_and_launch_results is not None:
+                return self.deliver_and_launch_results.pop(0)
+            return (0, {'version': 1, 'request_id': request_id,
+                        'status': 'accepted', 'session_id': 'sess-live'}, '')
+
+    def setUp(self):
+        super().setUp()
+        # Swap in a legacy-shaped client (pre-3.2: discovery + send/status only,
+        # no launch seams) and rebuild the controller around it.
+        self.client = self.LegacyClient()
+        self.client.instances = []  # zero live instances -> launch path
+        self.controller = hex_sponge.DeliveryController(
+            stop_hex=lambda: self.stop_result,
+            client=self.client,
+            outbox_path=self.outbox,
+            mode_check=lambda: self.mode_is_squid,
+            on_state=self.states.append,
+            on_close=lambda: setattr(self, 'closed', self.closed + 1),
+            log=self.logs.append)
+
+    def test_missing_seams_fall_back_to_plain_send_never_crash(self):
+        # No launch seams -> the zero-instance path must degrade to a plain
+        # unscoped send (pre-3.2 behavior), never crash with NoneType.
+        label = self.controller.deliver('orphan transcript')
+        self.assertEqual(label, 'Queued')
+        self.assertEqual(len(self.client.deliver_and_launch_calls), 1)
+        call = self.client.deliver_and_launch_calls[0]
+        self.assertEqual(call['text'], 'orphan transcript')
+        self.assertIsNotNone(call['request_id'])
+        self.assertEqual(self.closed, 1)
+
+    def test_missing_seams_send_failure_kept_visibly(self):
+        self.client.deliver_and_launch_results = [
+            (1, None, 'gateway unavailable'),
+        ]
+        self.client.status_result = (1, None, 'still unavailable')
+        label = self.controller.deliver('lost capture')
+        self.assertEqual(label, 'failed')
+        entry = self.entry_by_status('uncertain')
+        self.assertEqual(entry['text'], 'lost capture')
+        self.assertIn('Failed: no receipt', self.states)
+
+
 class FinishCaptureTests(ControllerHarness):
     def test_no_speech_exit_4_no_outbox_entry(self):
         self.stop_result = (hex_sponge.DeliveryController.NO_SPEECH_EXIT, '', 'no speech detected')

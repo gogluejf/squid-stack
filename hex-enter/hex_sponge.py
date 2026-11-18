@@ -190,8 +190,15 @@ class DeliveryController:
         """Zero live instances: serialized terminal launch, bounded readiness
         polling, session revalidation, then send to the new instance."""
         client = self.client
-        launch = launch or (lambda rd: client.launch_tui(runtime_dir=rd))
-        wait_ready = wait_ready or client.wait_for_ready
+        # NOTE: bind the client methods explicitly. A bare attribute reference
+        # (client.wait_for_ready) would be None when a test fake only defines
+        # some of the seams, and `None or x` does NOT fall through to x — it
+        # keeps the left side. Explicit binding + an is-None check is safe for
+        # both real modules and partial fakes.
+        _launch = client.launch_tui if hasattr(client, 'launch_tui') else None
+        _wait = client.wait_for_ready if hasattr(client, 'wait_for_ready') else None
+        launch = launch or (_launch and (lambda rd: _launch(runtime_dir=rd)))
+        wait_ready = wait_ready or (_wait and (lambda tok: _wait(tok)))
         self.on_state(self.LAUNCH_BADGE)
         try:
             token, pid = launch(runtime_dir)
@@ -205,6 +212,14 @@ class DeliveryController:
             return 'failed'
         self.log(f'{request_id}: launched TUI instance {token} (pid {pid}); '
                  f'waiting for admission readiness')
+        if wait_ready is None:
+            reason = 'launch_failed'
+            error = 'no readiness probe available (client.wait_for_ready missing)'
+            self._update(request_id, f'rejected:{reason}', error)
+            self.log(f'{request_id}: {error}')
+            self.on_state('Failed: ' + reason)
+            self.on_close()
+            return 'failed'
         ready = wait_ready(token)
         if not ready:
             reason = 'launch_timeout'

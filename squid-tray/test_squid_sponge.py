@@ -124,6 +124,8 @@ class ControllerHarness(unittest.TestCase):
         self.logs = []
         self.mode_is_squid = True
         self.stop_result = (0, 'transcript text\n', '')
+        self.voice_stop_calls = []
+        self.voice_stop_error = None
         self.controller = squid_sponge.DeliveryController(
             stop_hex=lambda: self.stop_result,
             client=self.client,
@@ -131,7 +133,14 @@ class ControllerHarness(unittest.TestCase):
             mode_check=lambda: self.mode_is_squid,
             on_state=self.states.append,
             on_close=lambda: setattr(self, 'closed', self.closed + 1),
-            log=self.logs.append)
+            log=self.logs.append,
+            voice_stop=self._fake_voice_stop)
+
+    def _fake_voice_stop(self):
+        """Record the key-down barge-in call; raise if error is armed."""
+        self.voice_stop_calls.append(1)
+        if self.voice_stop_error is not None:
+            raise self.voice_stop_error
 
     def entry_by_status(self, *statuses):
         matches = [e for e in read_outbox(self.outbox)
@@ -477,6 +486,32 @@ class LegacyOutboxTests(unittest.TestCase):
         self.assertEqual(client.sends[0]['text'], 'brand new')
         self.assertEqual([e['status'] for e in entries[:2]],
                          ['pending-squid-delivery', 'x-events-sent'])
+
+
+class VoiceStopTests(ControllerHarness):
+    """Voice barge-in (voice-mode 2.4): key-down silences the TUI's speech
+    group before any user audio is captured; failures never block capture."""
+
+    def test_silence_voice_invokes_stop(self):
+        self.controller.silence_voice()
+        self.assertEqual(len(self.voice_stop_calls), 1)
+
+    def test_silence_voice_failure_is_logged_and_swallowed(self):
+        """No voice playing / no TUI / CLI error must never raise — capture
+        proceeds and the failure is only logged (no error spam)."""
+        self.voice_stop_error = RuntimeError('exit 1: no running TUI found')
+        self.controller.silence_voice()  # must not raise
+        self.assertEqual(len(self.voice_stop_calls), 1)
+        failures = [line for line in self.logs if 'Voice stop failed' in line]
+        self.assertEqual(len(failures), 1)
+        self.assertIn('no running TUI found', failures[0])
+
+    def test_silence_voice_success_logs_nothing(self):
+        """The happy path (voice cancelled or nothing playing, exit 0) must
+        be silent — no log lines at all."""
+        self.controller.silence_voice()
+        self.assertEqual(len(self.voice_stop_calls), 1)
+        self.assertEqual(self.logs, [])
 
 
 if __name__ == '__main__':

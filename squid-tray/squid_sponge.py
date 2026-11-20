@@ -68,6 +68,25 @@ def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=120, **kwargs)
 
 
+# Voice barge-in (voice-mode 2.4): the stop round-trip is fire-and-forget —
+# a short ceiling keeps a wedged CLI from ever blocking capture start.
+VOICE_STOP_TIMEOUT = 1.0
+
+
+def default_voice_stop():
+    """Silence the live TUI's speech group via `squid-os voice stop`.
+
+    No-op (no error) when nothing is playing or no TUI is live — both are
+    normal states at key-down time and must never spam or block capture.
+    """
+    r = subprocess.run(
+        ['squid-os', 'voice', 'stop'],
+        capture_output=True, text=True, timeout=VOICE_STOP_TIMEOUT)
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or '').strip()
+        raise RuntimeError(f'exit {r.returncode}: {detail}')
+
+
 def append_outbox(entry, path=None):
     """Append one JSONL entry atomically enough for our purposes (0600 file)."""
     path = Path(path) if path else OUTBOX
@@ -122,7 +141,8 @@ class DeliveryController:
     LAUNCH_BADGE = 'Starting Squid…'
 
     def __init__(self, stop_hex=None, client=None, outbox_path=None,
-                 mode_check=None, on_state=None, on_close=None, log=None):
+                 mode_check=None, on_state=None, on_close=None, log=None,
+                 voice_stop=None):
         self.stop_hex = stop_hex or self._default_stop_hex
         self.client = client or squid_client
         self.outbox_path = Path(outbox_path) if outbox_path else OUTBOX
@@ -130,9 +150,22 @@ class DeliveryController:
         self.on_state = on_state or (lambda _label: None)
         self.on_close = on_close or (lambda: None)
         self.log = log or (lambda msg: print(msg, flush=True))
+        # Voice barge-in (voice-mode 2.4): called on shortcut key-DOWN before
+        # any capture starts, so the assistant is silent before the user's
+        # own audio is recorded. Best-effort — failures are logged and never
+        # block capture. Defaults to the real `squid-os voice stop` CLI.
+        self.voice_stop = voice_stop or default_voice_stop
         self.last_session = None
 
     # -- hex capture -----------------------------------------------------
+
+    def silence_voice(self):
+        """Kill the live TUI's active speech group NOW (key-down barge-in)."""
+        try:
+            self.voice_stop()
+        except Exception as exc:  # noqa: BLE001 - best-effort, never block capture
+            self.log(f'Voice stop failed (ignored): {exc}')
+
     @staticmethod
     def _default_stop_hex():
         r = run(['hex', 'dictation', 'stop', '--print'])
@@ -600,6 +633,19 @@ class Sponge:
     def begin(self):
         self.state = 'starting'
         self.label.set_text('Listening')
+        # Voice barge-in: silence the assistant at key-DOWN, before any user
+        # audio is captured — speaking over it would be unusable. Fire-and-
+        # forget on a daemon thread so the GTK main loop (window show, hex
+        # start) never blocks on the CLI round-trip; failures are logged and
+        # swallowed inside silence_voice.
+        # Residual race (accepted in the M2 review): capture does not wait for
+        # cancellation acknowledgment, so if the TUI's UI loop is wedged the
+        # first ~1s of user audio could overlap the assistant's tail. Blocking
+        # capture on the ack was rejected because a wedged TUI would then kill
+        # dictation entirely — voice stop stays best-effort.
+        import threading
+        threading.Thread(target=self.delivery.silence_voice,
+                         daemon=True).start()
         self.win.show_all()
         d = self.Gdk.Display.get_default()
         screen = self.win.get_screen()

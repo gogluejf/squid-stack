@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Configurable hotkey (default Ctrl+Shift+Super) in SQUID mode: Hex CLI
 capture, acknowledged queue delivery. The chord is read from
-~/.config/squid-tray/hotkey and hot-reloaded on change — no restart needed.
+~/.config/squid-sponge/hotkey and hot-reloaded on change — no restart needed.
 Hex's own shortcut is untouched. Delivery goes through the squid-os input
 gateway (application receipt proves admission — never X events). Failed or
 uncertain deliveries are saved to a private outbox, never replayed automatically.
@@ -20,12 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import squid_client  # noqa: E402
 
 HOME = Path.home()
-MODE = HOME / '.config/squid-tray/mode'
-OUTBOX = HOME / '.local/state/squid-tray/squid-outbox.jsonl'
+MODE = HOME / '.config/squid-sponge/enabled'
+OUTBOX = HOME / '.local/state/squid-sponge/outbox.jsonl'
 ICON = Path(__file__).resolve().parent / 'icons/squid-tray-squid.png'
-HOTKEY_FILE = HOME / '.config/squid-tray/hotkey'
+HOTKEY_FILE = HOME / '.config/squid-sponge/hotkey'
 # Default chord: Ctrl+Shift+Super (Windows key). Override via
-# ~/.config/squid-tray/hotkey. Format: one line per required slot; a slot may
+# ~/.config/squid-sponge/hotkey. Format: one line per required slot; a slot may
 # list several keysym names separated by '|' meaning ANY of them satisfies the
 # slot. Modifier slots list both L/R variants for layout safety.
 DEFAULT_HOTKEY = ('Control_L|Control_R', 'Shift_L|Shift_R', 'Super_L|Super_R')
@@ -59,7 +59,7 @@ RETRYABLE_STATUSES = {'sending', 'uncertain'}
 
 def squid_mode():
     try:
-        return MODE.read_text().strip() == 'squid'
+        return MODE.exists()
     except OSError:
         return False
 

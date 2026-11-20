@@ -171,13 +171,27 @@ echo "→ Downloading Hex speech models (Parakeet v3 + Unified English)..."
 ~/.local/bin/hex model install parakeet_unified_en 2>/dev/null || \
     warn "parakeet_unified_en download failed — do it in Hex's model picker"
 
-# ─── 5b. squid-tray daemon + tray icon ──────────────────────────────────────
-# Delegated to its own setup script (also runnable standalone).
+# ─── 5b. Voice stack: hex-enter + squid-sponge + squid-tray icon ────────────
+# Each has its own install.sh (also runnable standalone).
+if [ -f "$SCRIPT_DIR/hex-enter/install.sh" ]; then
+    bash "$SCRIPT_DIR/hex-enter/install.sh" || \
+        warn "hex-enter install failed — run manually: $SCRIPT_DIR/hex-enter/install.sh"
+else
+    warn "hex-enter/install.sh not found — skipping"
+fi
+
+if [ -f "$SCRIPT_DIR/squid-sponge/install.sh" ]; then
+    bash "$SCRIPT_DIR/squid-sponge/install.sh" || \
+        warn "squid-sponge install failed — run manually: $SCRIPT_DIR/squid-sponge/install.sh"
+else
+    warn "squid-sponge/install.sh not found — skipping"
+fi
+
 if [ -f "$SCRIPT_DIR/squid-tray/install.sh" ]; then
     bash "$SCRIPT_DIR/squid-tray/install.sh" || \
         warn "squid-tray install failed — run manually: $SCRIPT_DIR/squid-tray/install.sh"
 else
-    warn "squid-tray/install.sh not found — skipping auto-Enter install"
+    warn "squid-tray/install.sh not found — skipping"
 fi
 
 # ─── 5c. squid-tts local TTS server (Pocket TTS, EN+FR) ─────────────────────

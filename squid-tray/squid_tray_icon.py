@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""squid-tray-tray: top-bar icon for the squid-tray daemon.
+"""squid-tray: top-bar icon for the voice stack.
 
-Three modes, selected from the right-click menu:  OFF / ENTER / SQUID
-  off    : dark hexagon + red outline — does nothing
-  enter  : green hexagon — presses Enter after each dictation
-  squid  : orange squid — sponge delivers the transcript to Squid-OS's queue
+Controls hex-enter and squid-sponge via their respective enabled files.
+Three states, selected from the right-click menu:  OFF / ENTER / SQUID
+  off    : dark hexagon + red outline — nothing active
+  enter  : green hexagon — hex-enter fires Enter after each dictation
+  squid  : orange squid — squid-sponge delivers transcripts to Squid-OS
 
-Mode state lives in ~/.config/squid-tray/mode (single source of truth; the
-legacy "enabled" file is only kept in sync for old tooling). The mode file
-is polled every second so external changes (CLI, other tools) reflect live.
-Right-click menu: status, mode selection, delay presets (ENTER mode), quit.
+State:
+  ~/.config/hex-enter/enabled      (file exists = on)
+  ~/.config/squid-sponge/enabled   (file exists = on)
+  ~/.config/hex-enter/delay_ms     (enter delay)
+
+The icon polls both enabled files every second so external changes
+(CLI, other tools) reflect live. Right-click menu: status, mode selection,
+delay presets (ENTER mode), quit.
 Icons load by absolute path (GTK ignores bare names from user icon themes).
 """
 import os
@@ -22,10 +27,9 @@ gi.require_version("AyatanaAppIndicator3", "0.1")
 from gi.repository import Gtk, Gdk, AyatanaAppIndicator3, GLib  # noqa: E402
 
 HOME = os.path.expanduser("~")
-STATE_DIR = os.path.join(HOME, ".config", "squid-tray")
-MODE_FILE = os.path.join(STATE_DIR, "mode")
-ENABLED_LEGACY = os.path.join(STATE_DIR, "enabled")
-DELAY_FILE = os.path.join(STATE_DIR, "delay_ms")
+HEX_ENTER_ENABLED = os.path.join(HOME, ".config", "hex-enter", "enabled")
+SPONGE_ENABLED = os.path.join(HOME, ".config", "squid-sponge", "enabled")
+DELAY_FILE = os.path.join(HOME, ".config", "hex-enter", "delay_ms")
 ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 MODES = ("off", "enter", "squid")
@@ -39,26 +43,40 @@ def _icon_path(mode: str) -> str:
 
 
 def get_mode() -> str:
-    try:
-        m = open(MODE_FILE).read().strip().lower()
-        if m in MODES:
-            return m
-    except OSError:
-        pass
-    return "enter" if os.path.exists(ENABLED_LEGACY) else "off"
+    """Derive current mode from the two enabled files."""
+    enter_on = os.path.exists(HEX_ENTER_ENABLED)
+    sponge_on = os.path.exists(SPONGE_ENABLED)
+    if enter_on and not sponge_on:
+        return "enter"
+    if sponge_on and not enter_on:
+        return "squid"
+    if enter_on and sponge_on:
+        return "enter"  # both on — show enter (sponge also active)
+    return "off"
 
 
 def set_mode(m: str) -> None:
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(MODE_FILE, "w") as f:
-        f.write(m)
+    """Set both enabled files to match the desired mode."""
+    os.makedirs(os.path.dirname(HEX_ENTER_ENABLED), exist_ok=True)
+    os.makedirs(os.path.dirname(SPONGE_ENABLED), exist_ok=True)
     if m == "off":
+        for f in (HEX_ENTER_ENABLED, SPONGE_ENABLED):
+            try:
+                os.remove(f)
+            except FileNotFoundError:
+                pass
+    elif m == "enter":
+        open(HEX_ENTER_ENABLED, "a").close()
         try:
-            os.remove(ENABLED_LEGACY)
+            os.remove(SPONGE_ENABLED)
         except FileNotFoundError:
             pass
-    else:
-        open(ENABLED_LEGACY, "a").close()
+    elif m == "squid":
+        open(SPONGE_ENABLED, "a").close()
+        try:
+            os.remove(HEX_ENTER_ENABLED)
+        except FileNotFoundError:
+            pass
 
 
 def delay_ms() -> int:
@@ -74,10 +92,6 @@ class Tray:
             "squid-tray", "squid-tray", AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS
         )
         self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
-
-        # NOTE: AppIndicator exposes no reliable left-click signal on this
-        # stack, and catching StatusNotifier Activate() via D-Bus is fragile.
-        # Mode switching is done from the right-click menu (OFF / ENTER / SQUID).
 
         self.menu = Gtk.Menu()
         self.status_item = Gtk.MenuItem(label="")
@@ -110,9 +124,6 @@ class Tray:
         self.menu.show_all()
         self.indicator.set_menu(self.menu)
 
-        # poll the mode file so external changes (CLI, other tools) reflect live.
-        # GLib.timeout_add_seconds keeps firing only while the callback
-        # returns True — returning False here would silently kill the poller.
         GLib.timeout_add_seconds(1, self.refresh)
         self.refresh()
 
@@ -133,12 +144,10 @@ class Tray:
         for ms, item in self.delay_items.items():
             mark = "•  " if ms == current else "   "
             item.set_label(f"{mark}Delay {ms} ms")
-        # True keeps the GLib timeout scheduled; False would stop it after
-        # the first tick (the historical refresh bug).
         return True
 
     def set_delay(self, _item, ms: int):
-        os.makedirs(STATE_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(DELAY_FILE), exist_ok=True)
         with open(DELAY_FILE, "w") as f:
             f.write(str(ms))
         self.refresh()
@@ -146,7 +155,7 @@ class Tray:
 
 def main():
     if not Gdk.Display.get_default():
-        print("squid-tray-tray: no display available (DISPLAY/WAYLAND_DISPLAY missing)", file=sys.stderr)
+        print("squid-tray: no display available (DISPLAY/WAYLAND_DISPLAY missing)", file=sys.stderr)
         sys.exit(1)
     Gtk.init(None)
     Tray()

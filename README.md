@@ -96,32 +96,42 @@ new instance (socket publication alone is not enough), polled with bounded
 backoff until `READY_TIMEOUT` (15 s). The session identity captured at
 readiness is revalidated before submit; a changed session rejects visibly
 rather than rerouting. Any launch failure or timeout keeps the original UUID
-and transcript in the outbox (`~/.local/state/squid-tray/squid-outbox.jsonl`)
+and transcript in the outbox (`~/.local/state/squid-sponge/outbox.jsonl`)
 with a visible error badge. The terminal argv is configurable via the
 `SQUID_OS_TERMINAL` environment variable (shell-style string); the binary
 resolves via `SQUID_OS_BIN` / PATH / the known source build.
 
-## Squid Tray — voice-to-Squid delivery (squid-tray/)
+## Voice Stack — hex-enter + squid-sponge + squid-tray
+
+Three independent services, each in its own folder:
+
+| Service | Folder | What it does |
+|---------|--------|-------------|
+| **hex-enter** | `hex-enter/` | Headless daemon: fires Enter after each Hex dictation |
+| **squid-sponge** | `squid-sponge/` | Soaks Hex paste, delivers transcript to Squid-OS input queue |
+| **squid-tray** | `squid-tray/` | Top-bar icon: right-click menu to switch OFF / ENTER / SQUID |
+
+### hex-enter
+
+Watches `~/.local/share/hex/history.json`; on new entry, presses Enter via xdotool.
+
+- Config: `~/.config/hex-enter/enabled` (file exists = on), `delay_ms`
+- State: `~/.local/state/hex-enter/captures.log`, `last_id`
+- Toggle: `hex-enter-toggle [on|off|status|delay <ms>]`
+
+### squid-sponge
 
 Hold **Ctrl+Shift+Space** to dictate into a floating sponge card; on release
-the transcript is delivered to a running `squid-os` TUI's input queue. This is
-a separate stack from the STT/TTS pieces above — it captures with Hex and
-delivers through the `squid-os input` gateway (never X key events).
+the transcript is delivered to a running `squid-os` TUI's input queue.
 
-### Modes
+- Config: `~/.config/squid-sponge/enabled` (file exists = on), `hotkey`
+- State: `~/.local/state/squid-sponge/outbox.jsonl`
 
-The top-bar tray icon (right-click menu) and the `squid-tray-toggle` CLI both
-drive a single mode file, `~/.config/squid-tray/mode`:
+### squid-tray (icon)
 
-| Mode | Behaviour |
-|------|-----------|
-| `off`   | Sponge inert — the chord does nothing. |
-| `enter` | Legacy daemon presses **Enter** after each dictation (no Squid delivery). |
-| `squid` | Sponge soaks Hex's paste and delivers the transcript to Squid-OS's queue. |
-
-`squid-tray-toggle [off\|enter\|squid\|status\|delay <ms>]` sets/reads the mode
-without restarting anything. The legacy `enabled` file is kept in sync only so
-old tooling keeps working; the mode file is the source of truth.
+The top-bar icon controls both services via their enabled files. Right-click
+menu: OFF / ENTER / SQUID + delay presets. No own config — it reads/writes
+the other two's state.
 
 ### Delivery states
 
@@ -133,7 +143,7 @@ records the final state per entry:
 - `rejected:<code>` — permanent rejection (e.g. `queue_full`, `ambiguous_target`,
   `launch_timeout`, `session_changed`). Never auto-retried.
 - `uncertain` — retries exhausted and no confirmed receipt; kept for review.
-- `mode-changed` — mode left `squid` mid-capture; transcript kept, not sent.
+- `mode-changed` — sponge disabled mid-capture; transcript kept, not sent.
 - Legacy statuses (`x-events-sent`, `pending-squid-delivery`) belong to the old
   xdotool prototype and pass through the outbox byte-for-byte, untouched.
 
@@ -143,11 +153,11 @@ rejection is final — querying it could resurrect a discarded entry as accepted
 
 ### Outbox location & manual review
 
-Outbox: `~/.local/state/squid-tray/squid-outbox.jsonl` (created `0600`). Entries
+Outbox: `~/.local/state/squid-sponge/outbox.jsonl` (created `0600`). Entries
 are appended before any send (a crash never loses a capture) and updated in
 place by request id; nothing is ever deleted. **Legacy entries require manual
 review** — they have no stable id/receipt and are never replayed automatically.
-To inspect: `cat ~/.local/state/squid-tray/squid-outbox.jsonl`.
+To inspect: `cat ~/.local/state/squid-sponge/outbox.jsonl`.
 
 ### Environment overrides
 
@@ -162,19 +172,17 @@ To inspect: `cat ~/.local/state/squid-tray/squid-outbox.jsonl`.
 ### Install
 
 ```sh
-bash squid-tray/install.sh   # dependency checks BEFORE deploy; no sudo; deploys squid_client.py
+bash hex-enter/install.sh     # headless Enter daemon
+bash squid-sponge/install.sh  # sponge + delivery (needs GUI)
+bash squid-tray/install.sh    # top-bar icon (needs GUI)
 ```
 
-Checks python3, the `hex` CLI, the `squid-os` binary, and a terminal candidate
-before deploying anything; fails loudly if a hard dependency is missing. It
-deploys the scripts + icons + systemd user units and explicitly restarts the
-services (user-level only — no silent sudo). `python3-xlib` is optional-checked
-with an explicit install command (the script will not run sudo for you).
+Or run `squid-stack.sh` which calls all three in sequence.
 
 ### Running the tests
 
 ```sh
-cd squid-stack && python3 -m unittest discover -s squid-tray -p "test_*.py"
+cd squid-stack && python3 -m unittest discover -s squid-sponge -p "test_*.py"
 ```
 
 Headless-safe: no paid model calls, no live keystroke injection, no GTK. The

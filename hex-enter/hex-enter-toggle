@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# hex-enter-toggle — enable/disable/status for hex-enter (no restart needed)
+# Usage: hex-enter-toggle [on|off|status|delay <ms>]
+#
+# The enabled file (~/.config/hex-enter/enabled) is the single source of truth.
+set -euo pipefail
+STATE_DIR="$HOME/.config/hex-enter"
+ENABLED_FILE="$STATE_DIR/enabled"
+DELAY_FILE="$STATE_DIR/delay_ms"
+mkdir -p "$STATE_DIR"
+
+case "${1:-status}" in
+  on)
+    touch "$ENABLED_FILE"
+    echo "hex-enter: on"
+    ;;
+  off)
+    rm -f "$ENABLED_FILE"
+    echo "hex-enter: off"
+    ;;
+  status)
+    if [ -f "$ENABLED_FILE" ]; then
+      st="on"
+    else
+      st="off"
+    fi
+    dl=$(cat "$DELAY_FILE" 2>/dev/null || echo 200)
+    echo "hex-enter: $st (delay ${dl}ms)"
+    ;;
+  delay)
+    echo "${2:?usage: hex-enter-toggle delay <ms>}" > "$DELAY_FILE"
+    echo "hex-enter: delay set to ${2}ms (live, no restart)"
+    ;;
+  *)
+    echo "usage: hex-enter-toggle [on|off|status|delay <ms>]" >&2
+    exit 2
+    ;;
+esac

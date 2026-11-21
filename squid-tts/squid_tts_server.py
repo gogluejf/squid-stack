@@ -41,12 +41,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from backends import get_backend, load_settings
+
 LANGUAGES = ("english", "french")
 VOICE_DIR = Path(__file__).resolve().parent / "voices"
-
-# Per-language default voices (catalog names). French defaults to a native
-# French voice so auto-detected French never gets an English accent.
-DEFAULT_VOICES = {"english": "jane", "french": "jane"}
 
 # ─────────────────────────── language detection ────────────────────────────
 # Deterministic scorer for exactly two languages. Same text → same answer.
@@ -139,89 +137,7 @@ def resolve_requested_lang(requested: str | None, text: str,
 
 # ─────────────────────────────── TTS backend ───────────────────────────────
 
-
-class TTSBackend:
-    """Loads both models once; caches voice states; serializes generation."""
-
-    def __init__(self, default_language: str):
-        self._lock = threading.Lock()
-        self.status = {lang: "loading" for lang in LANGUAGES}
-        self.models = {}
-        self.voices = []
-        self.default_language = default_language
-        self._voice_states: dict[tuple, object] = {}  # (lang, voice) -> state
-
-    def load(self):
-        from pocket_tts.models.tts_model import TTSModel  # lazy: heavy deps
-
-        for lang in LANGUAGES:
-            try:
-                t0 = time.time()
-                self.models[lang] = TTSModel.load_model(language=lang)
-                self.status[lang] = f"ready ({time.time()-t0:.1f}s load)"
-                print(f"squid-tts: {lang} model ready", flush=True)
-            except Exception as e:  # keep serving the other language
-                self.status[lang] = f"error: {e}"
-                print(f"squid-tts: {lang} model FAILED: {e}", flush=True)
-        self.voices = self._catalog_names()
-        print(f"squid-tts: voices: {self.voices or '(catalog unavailable)'}",
-              flush=True)
-
-    @staticmethod
-    def _catalog_names() -> list[str]:
-        try:
-            from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES
-            return sorted(_ORIGINS_OF_PREDEFINED_VOICES)
-        except Exception:
-            return []
-
-    def resolve_voice(self, name: str | None, lang: str) -> str | None:
-        """Voice NAME for get_state_for_audio_prompt — never a resolved path.
-
-        CRITICAL (learned the hard way): passing a pre-resolved
-        hf://…embeddings/<name>.safetensors string yields a degraded voice
-        state that EOS-outs after one phrase. The library's internal
-        name-resolution is the correct path. Local .wav files (custom
-        cloning) are passed as paths — that form is what cloning expects.
-        """
-        if not name:
-            return DEFAULT_VOICES.get(lang)     # per-language default
-        if name in self.voices:
-            return name                          # catalog name, verbatim
-        if (VOICE_DIR / f"{name}.wav").exists():
-            return str(VOICE_DIR / f"{name}.wav")
-        if os.path.exists(name):
-            return name
-        raise ValueError(f"unknown voice {name!r} (have: {self.voices})")
-
-    def _voice_state(self, lang: str, voice: str | None):
-        key = (lang, voice or "<default>")
-        with self._lock:
-            st = self._voice_states.get(key)
-            if st is None:
-                st = self.models[lang].get_state_for_audio_prompt(voice)
-                self._voice_states[key] = st
-            return st
-
-    def stream(self, text: str, language: str, voice: str | None):
-        """Yield (pcm_bytes, sample_rate) chunks as they are generated."""
-        if language not in self.models:
-            raise ValueError(f"language {language!r} not loaded "
-                             f"({self.status.get(language)})")
-        if self.status.get(language, "").startswith("error"):
-            raise RuntimeError(f"{language} model unavailable: "
-                               f"{self.status[language]}")
-        voice_name = self.resolve_voice(voice, language)
-        state = self._voice_state(language, voice_name)
-        sr = int(self.models[language].sample_rate)
-        with self._lock:  # one generation at a time — CPU, 2 cores
-            for chunk in self.models[language].generate_audio_stream(
-                    state, text, copy_state=True):
-                pcm = (chunk.clamp(-1, 1) * 32767).short().cpu().numpy()
-                yield pcm.tobytes(), sr
-
-
-backend: TTSBackend  # set in main()
+backend = None  # set in main() via backends.get_backend()
 
 # ─────────────────────────────── HTTP layer ────────────────────────────────
 
@@ -248,10 +164,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/health":
             self._json(200, {"ok": True, "languages": backend.status,
-                             "default_voices": DEFAULT_VOICES,
+                             "default_voices": backend.default_voices,
                              "default_language": backend.default_language})
         elif u.path == "/voices":
-            self._json(200, {"defaults": DEFAULT_VOICES,
+            self._json(200, {"defaults": backend.default_voices,
                              "available": backend.voices})
         elif u.path == "/tts":
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -303,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(e)})
             return
         try:
-            sr = int(backend.models[lang].sample_rate) if lang in backend.models else 24000
+            sr = backend.sample_rate(lang)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Transfer-Encoding", "chunked")
@@ -392,18 +308,20 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8811)
-    ap.add_argument("--default-language", default="english",
+    ap.add_argument("--default-language", default=None,
                     choices=["english", "french"],
-                    help="fallback when detection is undecidable")
+                    help="override config default language")
     args = ap.parse_args()
 
-    backend = TTSBackend(args.default_language)
-    print(f"squid-tts: loading models {list(LANGUAGES)}...", flush=True)
-    backend.load()
+    settings = load_settings()
+    provider = settings.get("provider", "pocket")
+    print(f"squid-tts: loading {provider} backend...", flush=True)
+    backend = get_backend(args.default_language)
+    print(f"squid-tts: provider={provider}, voices={backend.voices}", flush=True)
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"squid-tts: serving on http://{args.host}:{args.port} "
-          f"(auto-detect FR/EN, defaults: {DEFAULT_VOICES})", flush=True)
+          f"(auto-detect FR/EN, defaults: {backend.default_voices})", flush=True)
     srv.serve_forever()
 
 

@@ -126,6 +126,12 @@ def play_click():
 _WATCHDOG_INTERVAL = 2.0  # seconds
 
 
+# Pre-session mute state: captured at startup, updated on every restore.
+# If the user's baseline is "muted", sponge must never un-mute — even its
+# own key-up restore has to leave the sink muted.
+_PRE_SESSION_MUTE = {'muted': False}
+
+
 def _baseline_muted():
     """Was the default sink already muted before sponge started? If so,
     the watchdog must never touch it — that is the user's own state."""
@@ -149,6 +155,7 @@ def start_audio_watchdog(get_state):
     """
     import threading
     baseline_muted = _baseline_muted()
+    _PRE_SESSION_MUTE['muted'] = baseline_muted
     if baseline_muted:
         print('Audio watchdog: baseline sink is muted — staying hands-off',
               flush=True)
@@ -812,8 +819,22 @@ class Sponge:
         if not held and self.audio_mute is not None:
             self._last_mute_end = time.monotonic()
             # Key released (any state): restore exactly what was playing.
+            # If the user's baseline is muted, keep it muted — sponge must
+            # never un-mute audio the user had intentionally silenced.
             try:
-                restore_sink(self.audio_mute)
+                if _PRE_SESSION_MUTE['muted']:
+                    snap = self.audio_mute
+                    monitors = snap[2] if len(snap) > 2 else []
+                    for mon in monitors:
+                        _pactl('set-source-mute', mon, '0')
+                    # Sink stays muted; only restore volume for next time.
+                    vol = snap[1][1]
+                    if vol:
+                        _pactl('set-sink-volume', snap[0], f'{vol}%')
+                    print('Audio restored (volume only — baseline muted)',
+                          flush=True)
+                else:
+                    restore_sink(self.audio_mute)
             except Exception as exc:  # noqa: BLE001
                 print(f'Audio restore failed (ignored): {exc}', flush=True)
             self.audio_mute = None

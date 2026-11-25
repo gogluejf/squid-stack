@@ -117,91 +117,6 @@ def play_click():
             return
 
 
-# ── audio watchdog ───────────────────────────────────────────────────────────
-# A background thread that periodically checks: if the hotkey is NOT held and
-# there is no active mute snapshot, but the sink is STILL muted (stuck state
-# from a race, crash, or missed restore), force-restore it. This makes the
-# system self-healing: no matter how many rapid press-release cycles happen,
-# the audio can never be left permanently muted.
-_WATCHDOG_INTERVAL = 2.0  # seconds
-
-
-# Pre-session mute state: captured at startup, updated on every restore.
-# If the user's baseline is "muted", sponge must never un-mute — even its
-# own key-up restore has to leave the sink muted.
-_PRE_SESSION_MUTE = {'muted': False}
-
-
-def _baseline_muted():
-    """Was the default sink already muted before sponge started? If so,
-    the watchdog must never touch it — that is the user's own state."""
-    try:
-        r = _sp.run(['pactl', 'get-default-sink'],
-                    capture_output=True, text=True, timeout=2)
-        sink = r.stdout.strip()
-        if not sink:
-            return False
-        m = _sp.run(['pactl', 'get-sink-mute', sink],
-                    capture_output=True, text=True, timeout=2)
-        return 'yes' in m.stdout
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def start_audio_watchdog(get_state):
-    """Start a daemon thread that force-restores stuck mutes.
-
-    get_state: callable returning (held, mute_snapshot, last_mute_end_ts).
-    """
-    import threading
-    baseline_muted = _baseline_muted()
-    _PRE_SESSION_MUTE['muted'] = baseline_muted
-    if baseline_muted:
-        print('Audio watchdog: baseline sink is muted — staying hands-off',
-              flush=True)
-
-    def loop():
-        while True:
-            time.sleep(_WATCHDOG_INTERVAL)
-            if baseline_muted:
-                return  # user runs with audio muted; never interfere
-            try:
-                held, snap, last_end = get_state()
-                if held or snap is not None:
-                    continue  # actively muted by design
-                # Not held, no snapshot — but is the sink actually muted?
-                r = _sp.run(['pactl', 'get-default-sink'],
-                            capture_output=True, text=True, timeout=2)
-                sink = r.stdout.strip()
-                if not sink:
-                    continue
-                m = _sp.run(['pactl', 'get-sink-mute', sink],
-                            capture_output=True, text=True, timeout=2)
-                if 'yes' not in m.stdout:
-                    continue  # not muted — nothing to do
-                # Only force-restore if a mute session ended within the last
-                # 10 s. A mute that has persisted longer than that is almost
-                # certainly the user's own action from another app — leave it.
-                if time.monotonic() - last_end > 10:
-                    continue  # stale — user muted manually
-                print('Audio watchdog: forced restore (stuck mute detected)',
-                      flush=True)
-                _sp.run(['pactl', 'set-sink-mute', sink, '0'],
-                        capture_output=True, timeout=2)
-                    # Also un-mute any monitor sources
-                ms = _sp.run(['pactl', 'list', 'short', 'sources'],
-                             capture_output=True, text=True, timeout=2)
-                for line in (ms.stdout or '').splitlines():
-                    parts = line.split('\t')
-                    if len(parts) >= 2 and '.monitor' in parts[1]:
-                        _sp.run(['pactl', 'set-source-mute', parts[0], '0'],
-                                capture_output=True, timeout=2)
-            except Exception as exc:  # noqa: BLE001
-                print(f'Audio watchdog error (ignored): {exc}', flush=True)
-
-    threading.Thread(target=loop, daemon=True).start()
-
-
 
 def load_hotkey():
     """Read the trigger chord from the settings file; fall back to default.
@@ -586,7 +501,6 @@ class Sponge:
         self.state = 'idle'
         self.held = False
         self.audio_mute = None  # (sink, (was_muted, volume)) while hotkey held
-        self._last_mute_end = 0.0  # monotonic ts of last mute-session end
         self.meter = None
         self.audio_target = 0.0
         self.audio_level = 0.0
@@ -597,11 +511,6 @@ class Sponge:
                 lambda: (self.label.set_text(label), False)[1]),
             on_close=lambda: self.GLib.idle_add(self.close),
             log=lambda msg: print(msg, flush=True))
-        # Self-healing audio: if a race or crash leaves the sink muted with
-        # no active hold, the watchdog force-restores within ~2 s.
-        start_audio_watchdog(
-            get_state=lambda: (self.held, self.audio_mute,
-                               self._last_mute_end))
         self.win = Gtk.Window(title='Hex Sponge')
         self.win.set_decorated(False)
         self.win.set_resizable(False)
@@ -817,24 +726,9 @@ class Sponge:
             self.label.set_text('Transcribing…')
             self.command('stop', self.stopped)
         if not held and self.audio_mute is not None:
-            self._last_mute_end = time.monotonic()
             # Key released (any state): restore exactly what was playing.
-            # If the user's baseline is muted, keep it muted — sponge must
-            # never un-mute audio the user had intentionally silenced.
             try:
-                if _PRE_SESSION_MUTE['muted']:
-                    snap = self.audio_mute
-                    monitors = snap[2] if len(snap) > 2 else []
-                    for mon in monitors:
-                        _pactl('set-source-mute', mon, '0')
-                    # Sink stays muted; only restore volume for next time.
-                    vol = snap[1][1]
-                    if vol:
-                        _pactl('set-sink-volume', snap[0], f'{vol}%')
-                    print('Audio restored (volume only — baseline muted)',
-                          flush=True)
-                else:
-                    restore_sink(self.audio_mute)
+                restore_sink(self.audio_mute)
             except Exception as exc:  # noqa: BLE001
                 print(f'Audio restore failed (ignored): {exc}', flush=True)
             self.audio_mute = None

@@ -56,20 +56,39 @@ def snapshot_sink(sink):
 
 
 def mute_default_sink():
+    """Mute the default SINK and every loopback/monitor source.
+
+    Muting the sink alone is not enough: a monitor source (e.g. the
+    Bluetooth output's .monitor) keeps capturing whatever was playing,
+    and if the mic picks up room echo of that audio it leaks into the
+    recording as ghost words. Monitor sources are pure loopbacks —
+    muting them never affects real microphone input.
+    Returns (sink, snap, monitors) for restore.
+    """
     sink = resolve_default_sink()
     if not sink:
         print('Audio mute skipped: no default sink', flush=True)
         return None
     snap = snapshot_sink(sink)
     _pactl('set-sink-mute', sink, '1')
-    print(f'Audio muted: {sink}', flush=True)
-    return sink, snap
+    monitors = []
+    m = subprocess.run(['pactl', 'list', 'short', 'sources'],
+                       capture_output=True, text=True)
+    for line in (m.stdout or '').splitlines():
+        parts = line.split('\t')
+        if len(parts) >= 2 and '.monitor' in parts[1]:
+            _pactl('set-source-mute', parts[0], '1')
+            monitors.append(parts[0])
+    print(f'Audio muted: {sink} + {len(monitors)} monitor source(s)', flush=True)
+    return sink, snap, monitors
 
 
-def restore_sink(sink, snap):
-    if not sink or not snap:
+def restore_sink(mute_state):
+    if not mute_state:
         return
-    was_muted, volume = snap
+    sink, (was_muted, volume), monitors = mute_state
+    for mon in monitors:
+        _pactl('set-source-mute', mon, '0')
     if volume:
         _pactl('set-sink-volume', sink, f'{volume}%')
     _pactl('set-sink-mute', sink, '1' if was_muted else '0')
@@ -683,7 +702,7 @@ class Sponge:
         if not held and self.audio_mute is not None:
             # Key released (any state): restore exactly what was playing.
             try:
-                restore_sink(*self.audio_mute)
+                restore_sink(self.audio_mute)
             except Exception as exc:  # noqa: BLE001
                 print(f'Audio restore failed (ignored): {exc}', flush=True)
             self.audio_mute = None
@@ -781,7 +800,7 @@ class Sponge:
         # never leave the system silent.
         if self.audio_mute is not None:
             try:
-                restore_sink(*self.audio_mute)
+                restore_sink(self.audio_mute)
             except Exception as exc:  # noqa: BLE001
                 print(f'Audio restore failed (ignored): {exc}', flush=True)
             self.audio_mute = None

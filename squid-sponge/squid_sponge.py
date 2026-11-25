@@ -709,17 +709,16 @@ class Sponge:
         # A slot is satisfied when ANY of its alternate keysyms is down.
         held = all(any(down(n) for n in slot) for slot in self.hotkey)
         if held and not self.held and self.state == 'idle' and squid_mode():
-            # Start cue: play Hex's own click BEFORE the mute so it is
-            # audible (Hex's native sound would be muted away).
+            # Show the sponge UI immediately (synchronous — paints as soon
+            # as the poll thread returns to the GTK main loop).
+            self.win.show_all()
+            self._center_window()
+            self.state = 'starting'
+            self.label.set_text('Listening')
+            # Everything else runs on a worker thread so the GTK main loop
+            # is never blocked and the window keeps animating.
             import threading as _th
-            _th.Thread(target=play_click, daemon=True).start()
-            # Mute system audio for the whole hold (background, no UI).
-            # Best-effort: a failure must never block dictation.
-            try:
-                self.audio_mute = mute_default_sink()
-            except Exception as exc:  # noqa: BLE001
-                print(f'Audio mute failed (ignored): {exc}', flush=True)
-            self.begin()
+            _th.Thread(target=self._start_sequence, daemon=True).start()
         if self.state == 'recording' and not held:
             self.state = 'finishing'
             self.stop_meter()
@@ -735,45 +734,38 @@ class Sponge:
         self.held = held
         return True
 
-    def begin(self):
-        self.state = 'starting'
-        self.label.set_text('Listening')
-        # Voice barge-in: silence the assistant at key-DOWN, before any user
-        # audio is captured — speaking over it would be unusable. Fire-and-
-        # forget on a daemon thread so the GTK main loop (window show, hex
-        # start) never blocks on the CLI round-trip; failures are logged and
-        # swallowed inside silence_voice.
-        # Residual race (accepted in the M2 review): capture does not wait for
-        # cancellation acknowledgment, so if the TUI's UI loop is wedged the
-        # first ~1s of user audio could overlap the assistant's tail. Blocking
-        # capture on the ack was rejected because a wedged TUI would then kill
-        # dictation entirely — voice stop stays best-effort.
+    def _start_sequence(self):
+        """Worker: start Hex NOW (plays its own click) -> wait 200 ms -> mute.
+        Voice silence runs in parallel — it must never delay the click."""
         import threading
-        threading.Thread(target=self.delivery.silence_voice,
-                         daemon=True).start()
+        threading.Thread(target=self._silence_best_effort, daemon=True).start()
+        self.command('start', self.started)
+        time.sleep(0.2)
+        try:
+            self.audio_mute = mute_default_sink()
+        except Exception as exc:  # noqa: BLE001
+            print(f'Audio mute failed (ignored): {exc}', flush=True)
 
-        def launch():
-            # Show the card first (GTK main thread), then start Hex capture.
-            # The system-audio mute already happened synchronously in poll()
-            # BEFORE this thread existed, so no external sound can leak into
-            # the recording while the window moves and Hex warms up.
-            self.win.show_all()
-            d = self.Gdk.Display.get_default()
-            screen = self.win.get_screen()
-            # Select the built-in panel, not the external primary display.
-            panel = next((i for i in range(screen.get_n_monitors())
-                          if (screen.get_monitor_plug_name(i) or '').lower().startswith(
-                              ('edp', 'lvds', 'dsi'))), None)
-            if panel is not None:
-                g = screen.get_monitor_geometry(panel)
-            else:
-                monitor = d.get_primary_monitor() or d.get_monitor(0)
-                g = monitor.get_geometry()
-            width, height = self.win.get_size()
-            self.win.move(g.x + (g.width-width)//2, g.y + (g.height-height)//2)
-            self.command('start', self.started)
+    def _silence_best_effort(self):
+        try:
+            self.delivery.silence_voice()
+        except Exception as exc:  # noqa: BLE001
+            print(f'Voice silence failed (ignored): {exc}', flush=True)
 
-        threading.Thread(target=launch, daemon=True).start()
+    def _center_window(self):
+        """Position the window centered on the built-in panel."""
+        d = self.Gdk.Display.get_default()
+        screen = self.win.get_screen()
+        panel = next((i for i in range(screen.get_n_monitors())
+                      if (screen.get_monitor_plug_name(i) or '').lower().startswith(
+                          ('edp', 'lvds', 'dsi'))), None)
+        if panel is not None:
+            g = screen.get_monitor_geometry(panel)
+        else:
+            monitor = d.get_primary_monitor() or d.get_monitor(0)
+            g = monitor.get_geometry()
+        width, height = self.win.get_size()
+        self.win.move(g.x + (g.width - width) // 2, g.y + (g.height - height) // 2)
 
     def started(self, ok, detail):
         if ok:

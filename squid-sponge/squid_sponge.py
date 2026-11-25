@@ -31,6 +31,52 @@ HOTKEY_FILE = HOME / '.config/squid-sponge/hotkey'
 DEFAULT_HOTKEY = ('Control_L|Control_R', 'Shift_L|Shift_R', 'Super_L|Super_R')
 
 
+# ── system-audio mute while the hotkey is held ───────────────────────────────
+# Mutes the default sink on key-DOWN and restores it exactly (mute state AND
+# volume) on key-UP. Pure pactl — no GNOME UI, no notifications, background.
+def _pactl(*args):
+    # Local helper: the module-level run() already captures output.
+    return subprocess.run(['pactl'] + list(args), capture_output=True, text=True)
+
+
+def resolve_default_sink():
+    r = _pactl('get-default-sink')
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def snapshot_sink(sink):
+    """Capture current mute + volume so key-up can restore them exactly."""
+    r = _pactl('get-sink-mute', sink)
+    muted = r.returncode == 0 and 'yes' in r.stdout
+    v = _pactl('get-sink-volume', sink)
+    import re
+    m = re.search(r'(\d+)%', v.stdout or '')
+    volume = m.group(1) if m else None
+    return muted, volume
+
+
+def mute_default_sink():
+    sink = resolve_default_sink()
+    if not sink:
+        print('Audio mute skipped: no default sink', flush=True)
+        return None
+    snap = snapshot_sink(sink)
+    _pactl('set-sink-mute', sink, '1')
+    print(f'Audio muted: {sink}', flush=True)
+    return sink, snap
+
+
+def restore_sink(sink, snap):
+    if not sink or not snap:
+        return
+    was_muted, volume = snap
+    if volume:
+        _pactl('set-sink-volume', sink, f'{volume}%')
+    _pactl('set-sink-mute', sink, '1' if was_muted else '0')
+    print(f'Audio restored: {sink}', flush=True)
+
+
+
 def load_hotkey():
     """Read the trigger chord from the settings file; fall back to default.
 
@@ -413,6 +459,7 @@ class Sponge:
                       for slot in self.hotkey for n in slot}
         self.state = 'idle'
         self.held = False
+        self.audio_mute = None  # (sink, (was_muted, volume)) while hotkey held
         self.meter = None
         self.audio_target = 0.0
         self.audio_level = 0.0
@@ -621,12 +668,25 @@ class Sponge:
         # A slot is satisfied when ANY of its alternate keysyms is down.
         held = all(any(down(n) for n in slot) for slot in self.hotkey)
         if held and not self.held and self.state == 'idle' and squid_mode():
+            # Mute system audio for the whole hold (background, no UI).
+            # Best-effort: a failure must never block dictation.
+            try:
+                self.audio_mute = mute_default_sink()
+            except Exception as exc:  # noqa: BLE001
+                print(f'Audio mute failed (ignored): {exc}', flush=True)
             self.begin()
         if self.state == 'recording' and not held:
             self.state = 'finishing'
             self.stop_meter()
             self.label.set_text('Transcribing…')
             self.command('stop', self.stopped)
+        if not held and self.audio_mute is not None:
+            # Key released (any state): restore exactly what was playing.
+            try:
+                restore_sink(*self.audio_mute)
+            except Exception as exc:  # noqa: BLE001
+                print(f'Audio restore failed (ignored): {exc}', flush=True)
+            self.audio_mute = None
         self.held = held
         return True
 
@@ -709,6 +769,14 @@ class Sponge:
         self.stop_meter()
         self.audio_level = 0.0
         self.ripples.clear()
+        # Safety net: if we ever close while still muted (e.g. key-up missed),
+        # never leave the system silent.
+        if self.audio_mute is not None:
+            try:
+                restore_sink(*self.audio_mute)
+            except Exception as exc:  # noqa: BLE001
+                print(f'Audio restore failed (ignored): {exc}', flush=True)
+            self.audio_mute = None
         self.win.hide()
         self.state = 'idle'
         return False

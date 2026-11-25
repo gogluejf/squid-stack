@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""squid-voice-gateway CLI — thin wrapper over the gateway HTTP API.
+
+Usage:
+  squid-voice-gw start     POST /start  (sponge begins capture)
+  squid-voice-gw stop      POST /stop   (sponge stops + delivers transcript)
+  squid-voice-gw status    GET  /status
+  squid-voice-gw health    GET  /health
+
+Exit codes: 0 = ok, 1 = gateway error / not ok, 2 = unreachable.
+The deck server shells out to this so it never speaks HTTP to the
+gateway directly.
+"""
+import json
+import os
+import sys
+import urllib.request
+import urllib.error
+
+HOST = os.environ.get('VOICE_GATEWAY_HOST', '127.0.0.1')
+PORT = os.environ.get('VOICE_GATEWAY_PORT', '8820')
+TIMEOUT = 25.0  # stop can take a while (transcription + delivery)
+
+
+def call(method, path):
+    url = f'http://{HOST}:{PORT}{path}'
+    req = urllib.request.Request(url, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return r.status, json.loads(r.read().decode() or '{}')
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode() or '{}')
+        except json.JSONDecodeError:
+            body = {'error': str(e)}
+        return e.code, body
+    except (urllib.error.URLError, OSError) as e:
+        print(json.dumps({'ok': False, 'error': f'gateway unreachable: {e}'}))
+        sys.exit(2)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'stop', 'status', 'health'):
+        print(__doc__.strip())
+        sys.exit(2)
+    cmd = sys.argv[1]
+    method = 'POST' if cmd in ('start', 'stop') else 'GET'
+    path = '/' + cmd
+    code, body = call(method, path)
+    body.setdefault('ok', code == 200)
+    print(json.dumps(body))
+    sys.exit(0 if body['ok'] else 1)
+
+
+if __name__ == '__main__':
+    main()

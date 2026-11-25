@@ -117,6 +117,57 @@ def play_click():
             return
 
 
+# ── audio watchdog ───────────────────────────────────────────────────────────
+# A background thread that periodically checks: if the hotkey is NOT held and
+# there is no active mute snapshot, but the sink is STILL muted (stuck state
+# from a race, crash, or missed restore), force-restore it. This makes the
+# system self-healing: no matter how many rapid press-release cycles happen,
+# the audio can never be left permanently muted.
+_WATCHDOG_INTERVAL = 2.0  # seconds
+
+
+def start_audio_watchdog(get_state):
+    """Start a daemon thread that force-restores stuck mutes.
+
+    get_state: callable returning (held: bool, mute_snapshot) — the current
+    hotkey-held flag and the active mute snapshot (None if not muted).
+    """
+    import threading
+
+    def loop():
+        while True:
+            time.sleep(_WATCHDOG_INTERVAL)
+            try:
+                held, snap = get_state()
+                if held or snap is not None:
+                    continue  # actively muted by design
+                # Not held, no snapshot — but is the sink actually muted?
+                r = _sp.run(['pactl', 'get-default-sink'],
+                            capture_output=True, text=True, timeout=2)
+                sink = r.stdout.strip()
+                if not sink:
+                    continue
+                m = _sp.run(['pactl', 'get-sink-mute', sink],
+                            capture_output=True, text=True, timeout=2)
+                if 'yes' in m.stdout:
+                    print('Audio watchdog: forced restore (stuck mute detected)',
+                          flush=True)
+                    _sp.run(['pactl', 'set-sink-mute', sink, '0'],
+                            capture_output=True, timeout=2)
+                    # Also un-mute any monitor sources
+                    ms = _sp.run(['pactl', 'list', 'short', 'sources'],
+                                 capture_output=True, text=True, timeout=2)
+                    for line in (ms.stdout or '').splitlines():
+                        parts = line.split('\t')
+                        if len(parts) >= 2 and '.monitor' in parts[1]:
+                            _sp.run(['pactl', 'set-source-mute', parts[0], '0'],
+                                    capture_output=True, timeout=2)
+            except Exception as exc:  # noqa: BLE001
+                print(f'Audio watchdog error (ignored): {exc}', flush=True)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 
 def load_hotkey():
     """Read the trigger chord from the settings file; fall back to default.
@@ -511,6 +562,10 @@ class Sponge:
                 lambda: (self.label.set_text(label), False)[1]),
             on_close=lambda: self.GLib.idle_add(self.close),
             log=lambda msg: print(msg, flush=True))
+        # Self-healing audio: if a race or crash leaves the sink muted with
+        # no active hold, the watchdog force-restores within ~2 s.
+        start_audio_watchdog(
+            get_state=lambda: (self.held, self.audio_mute))
         self.win = Gtk.Window(title='Hex Sponge')
         self.win.set_decorated(False)
         self.win.set_resizable(False)

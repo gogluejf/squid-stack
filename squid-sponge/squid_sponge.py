@@ -706,21 +706,29 @@ class Sponge:
         import threading
         threading.Thread(target=self.delivery.silence_voice,
                          daemon=True).start()
-        self.win.show_all()
-        d = self.Gdk.Display.get_default()
-        screen = self.win.get_screen()
-        # Select the built-in panel, not the external primary display.
-        panel = next((i for i in range(screen.get_n_monitors())
-                      if (screen.get_monitor_plug_name(i) or '').lower().startswith(
-                          ('edp', 'lvds', 'dsi'))), None)
-        if panel is not None:
-            g = screen.get_monitor_geometry(panel)
-        else:
-            monitor = d.get_primary_monitor() or d.get_monitor(0)
-            g = monitor.get_geometry()
-        width, height = self.win.get_size()
-        self.win.move(g.x + (g.width-width)//2, g.y + (g.height-height)//2)
-        self.command('start', self.started)
+
+        def launch():
+            # Show the card first (GTK main thread), then start Hex capture.
+            # The system-audio mute already happened synchronously in poll()
+            # BEFORE this thread existed, so no external sound can leak into
+            # the recording while the window moves and Hex warms up.
+            self.win.show_all()
+            d = self.Gdk.Display.get_default()
+            screen = self.win.get_screen()
+            # Select the built-in panel, not the external primary display.
+            panel = next((i for i in range(screen.get_n_monitors())
+                          if (screen.get_monitor_plug_name(i) or '').lower().startswith(
+                              ('edp', 'lvds', 'dsi'))), None)
+            if panel is not None:
+                g = screen.get_monitor_geometry(panel)
+            else:
+                monitor = d.get_primary_monitor() or d.get_monitor(0)
+                g = monitor.get_geometry()
+            width, height = self.win.get_size()
+            self.win.move(g.x + (g.width-width)//2, g.y + (g.height-height)//2)
+            self.command('start', self.started)
+
+        threading.Thread(target=launch, daemon=True).start()
 
     def started(self, ok, detail):
         if ok:

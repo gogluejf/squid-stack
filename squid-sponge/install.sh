@@ -35,6 +35,7 @@ echo "→ Installing squid-sponge..."
 
 install -Dm755 "$SCRIPT_DIR/squid_sponge.py"  "$HOME/.local/bin/squid_sponge.py"
 install -Dm644 "$SCRIPT_DIR/squid_client.py"  "$HOME/.local/bin/squid_client.py"
+install -Dm644 "$SCRIPT_DIR/assets/click.wav" "$HOME/.local/share/squid-sponge/assets/click.wav"
 install -Dm644 "$SCRIPT_DIR/squid-sponge.service" "$HOME/.config/systemd/user/squid-sponge.service"
 systemctl --user daemon-reload
 

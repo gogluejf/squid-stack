@@ -120,7 +120,7 @@ class SupertonicBackend:
         with self._lock:
             for text_chunk in text_chunks:
                 wav, _dur = self.tts.model(
-                    [text_chunk], style, 8, 1.0, iso_lang
+                    [text_chunk], style, 5, 1.0, iso_lang
                 )
                 pcm = (np.clip(wav[0], -1.0, 1.0) * 32767).astype(np.int16).tobytes()
                 yield pcm, SAMPLE_RATE

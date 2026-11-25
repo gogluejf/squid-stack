@@ -126,16 +126,38 @@ def play_click():
 _WATCHDOG_INTERVAL = 2.0  # seconds
 
 
+def _baseline_muted():
+    """Was the default sink already muted before sponge started? If so,
+    the watchdog must never touch it — that is the user's own state."""
+    try:
+        r = _sp.run(['pactl', 'get-default-sink'],
+                    capture_output=True, text=True, timeout=2)
+        sink = r.stdout.strip()
+        if not sink:
+            return False
+        m = _sp.run(['pactl', 'get-sink-mute', sink],
+                    capture_output=True, text=True, timeout=2)
+        return 'yes' in m.stdout
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def start_audio_watchdog(get_state):
     """Start a daemon thread that force-restores stuck mutes.
 
     get_state: callable returning (held, mute_snapshot, last_mute_end_ts).
     """
     import threading
+    baseline_muted = _baseline_muted()
+    if baseline_muted:
+        print('Audio watchdog: baseline sink is muted — staying hands-off',
+              flush=True)
 
     def loop():
         while True:
             time.sleep(_WATCHDOG_INTERVAL)
+            if baseline_muted:
+                return  # user runs with audio muted; never interfere
             try:
                 held, snap, last_end = get_state()
                 if held or snap is not None:

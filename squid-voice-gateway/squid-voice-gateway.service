@@ -1,0 +1,21 @@
+# squid-voice-gateway — minimal remote control for squid-sponge dictation.
+#
+# Deploy (idempotent):
+#   install -Dm755 squid_voice_gateway.py ~/.local/bin/squid_voice_gateway.py
+#   install -Dm644 squid-voice-gateway.service ~/.config/systemd/user/squid-voice-gateway.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now squid-voice-gateway
+
+[Unit]
+Description=squid-voice-gateway (remote start/stop for sponge dictation)
+After=network.target hex.service
+
+[Service]
+Environment=VOICE_GATEWAY_HOST=127.0.0.1
+Environment=VOICE_GATEWAY_PORT=8820
+ExecStart=%h/.local/bin/squid_voice_gateway.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

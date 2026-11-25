@@ -95,6 +95,28 @@ def restore_sink(mute_state):
     print(f'Audio restored: {sink}', flush=True)
 
 
+# UI click feedback: Hex's own start sound is emitted through the system
+# audio path, which is muted while the hotkey is held — so it is inaudible.
+# We play Hex's own start WAV (extracted from the hex binary) BEFORE the
+# mute, so the user still gets the familiar cue. Best-effort: a failure
+# must never block capture.
+import subprocess as _sp
+CLICK_WAV_CANDIDATES = (
+    Path.home() / '.local/share/squid-sponge/assets/click.wav',
+    Path(__file__).resolve().parent / 'assets/click.wav',
+)
+
+
+def play_click():
+    for wav in CLICK_WAV_CANDIDATES:
+        if wav.exists():
+            try:
+                _sp.run(['paplay', str(wav)], capture_output=True, timeout=2)
+            except (OSError, _sp.TimeoutExpired):
+                pass
+            return
+
+
 
 def load_hotkey():
     """Read the trigger chord from the settings file; fall back to default.
@@ -687,6 +709,10 @@ class Sponge:
         # A slot is satisfied when ANY of its alternate keysyms is down.
         held = all(any(down(n) for n in slot) for slot in self.hotkey)
         if held and not self.held and self.state == 'idle' and squid_mode():
+            # Start cue: play Hex's own click BEFORE the mute so it is
+            # audible (Hex's native sound would be muted away).
+            import threading as _th
+            _th.Thread(target=play_click, daemon=True).start()
             # Mute system audio for the whole hold (background, no UI).
             # Best-effort: a failure must never block dictation.
             try:

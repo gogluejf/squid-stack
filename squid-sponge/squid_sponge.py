@@ -723,9 +723,16 @@ class Sponge:
             self.state = 'finishing'
             self.stop_meter()
             self.label.set_text('Transcribing…')
+            # Unmute BEFORE stopping Hex so its end click plays un-muted.
+            if self.audio_mute is not None:
+                try:
+                    restore_sink(self.audio_mute)
+                except Exception as exc:  # noqa: BLE001
+                    print(f'Audio restore failed (ignored): {exc}', flush=True)
+                self.audio_mute = None
             self.command('stop', self.stopped)
-        if not held and self.audio_mute is not None:
-            # Key released (any state): restore exactly what was playing.
+        elif not held and self.audio_mute is not None:
+            # Key released in any other state: restore exactly what was playing.
             try:
                 restore_sink(self.audio_mute)
             except Exception as exc:  # noqa: BLE001

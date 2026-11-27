@@ -13,6 +13,9 @@ After=network.target hex.service
 [Service]
 Environment=VOICE_GATEWAY_HOST=127.0.0.1
 Environment=VOICE_GATEWAY_PORT=8820
+# xdotool needs the X display to synthesize the sponge hotkey chord;
+# without it /start fails with "Can't open display" after a reboot.
+Environment=DISPLAY=:1
 ExecStart=%h/.local/bin/squid_voice_gateway.py
 Restart=on-failure
 RestartSec=2

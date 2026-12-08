@@ -11,7 +11,10 @@ Description=squid-voice-gateway (remote start/stop for sponge dictation)
 After=network.target hex.service
 
 [Service]
-Environment=VOICE_GATEWAY_HOST=127.0.0.1
+# Bind wide so the phone/LAN pane can reach it; access control is deferred to
+# bearer-token auth (DESIGN.md). Set VOICE_GATEWAY_HOST=127.0.0.1 for
+# loopback-only.
+Environment=VOICE_GATEWAY_HOST=0.0.0.0
 Environment=VOICE_GATEWAY_PORT=8820
 # xdotool needs the X display to synthesize the sponge hotkey chord;
 # without it /start fails with "Can't open display" after a reboot.

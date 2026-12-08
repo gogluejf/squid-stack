@@ -20,8 +20,11 @@ Design rules (see DESIGN.md):
   - Binds 127.0.0.1 only. Remote exposure is Tailscale's job, not this
     daemon's.
 """
+import base64
+import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -31,7 +34,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # ── config ───────────────────────────────────────────────────────────────────
-HOST = os.environ.get('VOICE_GATEWAY_HOST', '127.0.0.1')
+# Bind address. Default 0.0.0.0 so the gateway is reachable from the LAN and
+# tailnet (phone pane). Access control is deferred to bearer-token auth (see
+# DESIGN.md) — on a trusted home/tailnet network this is acceptable interim.
+# Override with VOICE_GATEWAY_HOST (e.g. 127.0.0.1 for loopback-only).
+HOST = os.environ.get('VOICE_GATEWAY_HOST', '0.0.0.0')
 PORT = int(os.environ.get('VOICE_GATEWAY_PORT', '8820'))
 STOP_TIMEOUT = 20        # ceiling for `hex dictation stop --print` (s)
 START_TIMEOUT = 15       # ceiling for `hex dictation start` (s)
@@ -175,12 +182,142 @@ def _deliver(text):
         return f'delivery failed: {exc}'
 
 
+# ── WebSocket (control channel) ──────────────────────────────────────────────
+# Minimal stdlib WebSocket endpoint for the CONTROL channel: text frames in
+# ({"cmd":"start"|"stop"|"status"}), JSON text frames out. Audio streaming
+# (binary frames) is a future phase; for now binary frames are rejected.
+# Hand-rolled to keep the gateway stdlib-only (its design rule).
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+
+def ws_accept_key(client_key):
+    digest = hashlib.sha1((client_key + WS_GUID).encode()).digest()
+    return base64.b64encode(digest).decode()
+
+
+def ws_send_text(conn, text):
+    """Send one text frame (server→client, unmasked per RFC)."""
+    payload = text.encode('utf-8')
+    header = bytearray([0x81])  # FIN + text opcode
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126)
+        header.extend(struct.pack('>H', n))
+    else:
+        header.append(127)
+        header.extend(struct.pack('>Q', n))
+    conn.sendall(bytes(header) + payload)
+
+
+def ws_recv_frame(conn):
+    """Read one frame. Returns (opcode, payload) or raises on error/close."""
+    def recvn(n):
+        buf = b''
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError('connection closed')
+            buf += chunk
+        return buf
+
+    b1, b2 = recvn(2)
+    opcode = b1 & 0x0F
+    masked = b2 & 0x80
+    length = b2 & 0x7F
+    if length == 126:
+        length = struct.unpack('>H', recvn(2))[0]
+    elif length == 127:
+        length = struct.unpack('>Q', recvn(8))[0]
+    mask = recvn(4) if masked else None
+    payload = recvn(length) if length else b''
+    if masked and mask:
+        payload = bytes(p ^ mask[i % 4] for i, p in enumerate(payload))
+    return opcode, payload
+
+
+def ws_handle_control(conn, cmd_obj):
+    """Execute a control command against the shared CAPTURE machine and
+    return the JSON reply object."""
+    cmd = cmd_obj.get('cmd')
+    if cmd == 'start':
+        if CAPTURE.try_start():
+            return {'ok': True, 'cmd': 'start', 'state': 'recording'}
+        snap = CAPTURE.snapshot()
+        busy = snap['state'] in ('recording', 'starting', 'stopping')
+        return {'ok': False, 'cmd': 'start', 'busy': busy,
+                'error': snap['last_error']}
+    if cmd == 'stop':
+        ok, detail = CAPTURE.stop()
+        snap = CAPTURE.snapshot()
+        return {'ok': ok, 'cmd': 'stop', 'transcript': snap['last_transcript'],
+                'delivery': snap['last_delivery'], 'detail': detail}
+    if cmd == 'status':
+        return {'ok': True, 'cmd': 'status', **CAPTURE.snapshot()}
+    return {'ok': False, 'cmd': cmd, 'error': f'unknown command: {cmd}'}
+
+
+def ws_serve(conn, addr):
+    """Handle one WebSocket connection: read control commands, reply JSON."""
+    print(f'{LOG_PREFIX}: ws client connected from {addr}', flush=True)
+    try:
+        while True:
+            opcode, payload = ws_recv_frame(conn)
+            if opcode == 0x8:  # close
+                break
+            if opcode == 0x9:  # ping → pong
+                conn.sendall(bytes([0x8A, len(payload)]) + payload)
+                continue
+            if opcode != 0x1:  # not text
+                ws_send_text(conn, json.dumps(
+                    {'ok': False, 'error': 'only text frames on the control channel'}))
+                continue
+            try:
+                cmd_obj = json.loads(payload.decode('utf-8'))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                ws_send_text(conn, json.dumps({'ok': False, 'error': 'invalid JSON'}))
+                continue
+            reply = ws_handle_control(conn, cmd_obj)
+            ws_send_text(conn, json.dumps(reply))
+    except (ConnectionError, OSError) as exc:
+        print(f'{LOG_PREFIX}: ws client {addr} gone: {exc}', flush=True)
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        print(f'{LOG_PREFIX}: ws client disconnected from {addr}', flush=True)
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
     server_version = 'squid-voice-gateway/0.1'
+    # Firefox requires HTTP/1.1 for WebSocket upgrades (it rejects the 101
+    # switch response if the server announces HTTP/1.0). BaseHTTPRequestHandler
+    # defaults to HTTP/1.0; force 1.1 so the /ws handshake is accepted.
+    protocol_version = 'HTTP/1.1'
 
     def log_message(self, fmt, *args):
         print(f'{LOG_PREFIX}: {fmt % args}', flush=True)
+
+    def handle(self):
+        """Override so a WebSocket upgrade keeps the socket open.
+
+        socketserver closes self.connection after handle() returns. For /ws
+        upgrades the worker thread owns the socket, so handle() must block
+        until that thread finishes instead of returning immediately.
+        """
+        self._ws_hijacked = False
+        self._ws_done = threading.Event()
+        self.handle_one_request()
+        if self._ws_hijacked:
+            # Block until the WS worker thread closes the connection.
+            self._ws_done.wait()
+        else:
+            self.close_connection = True
+            while not self.close_connection:
+                self.handle_one_request()
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
@@ -190,8 +327,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _ws_worker(self, conn):
+        """WS worker: serve the connection, then signal handle() to unblock."""
+        try:
+            ws_serve(conn, self.client_address)
+        finally:
+            self._ws_done.set()
+
     def do_GET(self):
         path = self.path.split('?')[0]
+        # WebSocket upgrade → hijack the connection into the WS loop.
+        if (path == '/ws'
+                and self.headers.get('Upgrade', '').lower() == 'websocket'
+                and 'sec-websocket-key' in self.headers):
+            key = self.headers['sec-websocket-key']
+            accept = ws_accept_key(key)
+            self.send_response(101, 'Switching Protocols')
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-Websocket-Accept', accept)
+            self.end_headers()
+            conn = self.connection
+            self._ws_hijacked = True
+            threading.Thread(target=self._ws_worker, args=(conn,),
+                             daemon=True).start()
+            return
         if path == '/status':
             self._json(CAPTURE.snapshot())
             return

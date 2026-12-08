@@ -281,6 +281,63 @@ class AudioIn:
 
 AUDIO = AudioIn()
 
+# ── Audio OUT — TTS tee to open sockets ─────────────────────────────────────
+# squid-tts serves raw streaming PCM (POST /tts/raw, chunked, sample rate in
+# X-Tts-Sample-Rate). The gateway pulls it and re-emits the chunks as binary
+# WS frames to every registered client — the socket being open IS the
+# "remote is listening" registration (DESIGN.md). No DSP: bytes in, bytes
+# out. A client that drops mid-stream simply stops receiving.
+TTS_URL = os.environ.get('SQUID_TTS_URL', 'http://127.0.0.1:8811')
+TTS_CHUNK = 16384
+
+
+def tts_tee(text: str):
+    """Fetch streaming PCM from squid-tts and broadcast it to all clients."""
+    import urllib.request
+    req = urllib.request.Request(
+        f'{TTS_URL}/tts/raw',
+        data=json.dumps({'text': text, 'language': 'auto'}).encode(),
+        headers={'Content-Type': 'application/json'})
+    try:
+        with CLIENTS_LOCK:
+            n_clients = len(CLIENTS)
+        if n_clients == 0:
+            print(f'{LOG_PREFIX}: speak skipped — no listening clients',
+                  flush=True)
+            return
+        ws_send_text_all(json.dumps({'cmd': 'tts_start', 'text': text}))
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            rate = resp.headers.get('X-Tts-Sample-Rate', '44100')
+            # Tell clients the format ONCE, before the audio chunks.
+            ws_broadcast_text(json.dumps(
+                {'cmd': 'tts_format', 'sample_rate': int(rate),
+                 'channels': 1, 'format': 's16le'}))
+            while True:
+                chunk = resp.read(TTS_CHUNK)
+                if not chunk:
+                    break
+                ws_broadcast_binary(chunk)
+        ws_broadcast_text(json.dumps({'cmd': 'tts_done'}))
+        print(f'{LOG_PREFIX}: tts tee complete ({len(text)} chars)',
+              flush=True)
+    except Exception as exc:  # noqa: BLE001 — tee must never crash the gw
+        print(f'{LOG_PREFIX}: tts tee failed: {exc}', flush=True)
+        ws_broadcast_text(json.dumps({'cmd': 'tts_error', 'error': str(exc)}))
+
+
+def ws_send_text_all(text):
+    with CLIENTS_LOCK:
+        conns = list(CLIENTS)
+    for c in conns:
+        try:
+            ws_send_text(c, text)
+        except OSError:
+            pass
+
+
+def ws_broadcast_text(text):
+    ws_send_text_all(text)
+
 
 # ── WebSocket (control channel) ──────────────────────────────────────────────
 # Minimal stdlib WebSocket endpoint for the CONTROL channel: text frames in
@@ -288,6 +345,38 @@ AUDIO = AudioIn()
 # (binary frames) is a future phase; for now binary frames are rejected.
 # Hand-rolled to keep the gateway stdlib-only (its design rule).
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+# Registered control-channel clients. An open socket IS the "remote is
+# listening" registration (DESIGN.md): TTS audio is teed to ALL of them as
+# binary frames; a client that drops simply stops receiving (the tee loop
+# errors out per-connection and moves on).
+CLIENTS = []
+CLIENTS_LOCK = threading.Lock()
+
+
+def ws_send_binary(conn, payload: bytes):
+    """Send one binary frame (server→client, unmasked per RFC)."""
+    header = bytearray([0x82])  # FIN + binary opcode
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126)
+        header.extend(struct.pack('>H', n))
+    else:
+        header.append(127)
+        header.extend(struct.pack('>Q', n))
+    try:
+        conn.sendall(bytes(header) + payload)
+    except OSError:
+        pass  # client gone; the tee loop skips it
+
+
+def ws_broadcast_binary(payload: bytes):
+    with CLIENTS_LOCK:
+        conns = list(CLIENTS)
+    for c in conns:
+        ws_send_binary(c, payload)
 
 
 def ws_accept_key(client_key):
@@ -351,6 +440,12 @@ def ws_handle_control(conn, cmd_obj):
         return reply
     if cmd == 'stream_status':
         return {'ok': True, 'cmd': 'stream_status', **AUDIO.snapshot()}
+    if cmd == 'speak':
+        text = str(cmd_obj.get('text') or '').strip()
+        if not text:
+            return {'ok': False, 'cmd': 'speak', 'error': 'empty text'}
+        threading.Thread(target=tts_tee, args=(text,), daemon=True).start()
+        return {'ok': True, 'cmd': 'speak', 'detail': 'tee started'}
     if cmd == 'start':
         if CAPTURE.try_start():
             return {'ok': True, 'cmd': 'start', 'state': 'recording'}
@@ -371,6 +466,8 @@ def ws_handle_control(conn, cmd_obj):
 def ws_serve(conn, addr):
     """Handle one WebSocket connection: read control commands, reply JSON."""
     print(f'{LOG_PREFIX}: ws client connected from {addr}', flush=True)
+    with CLIENTS_LOCK:
+        CLIENTS.append(conn)
     try:
         while True:
             opcode, payload = ws_recv_frame(conn)
@@ -399,6 +496,9 @@ def ws_serve(conn, addr):
     except (ConnectionError, OSError) as exc:
         print(f'{LOG_PREFIX}: ws client {addr} gone: {exc}', flush=True)
     finally:
+        with CLIENTS_LOCK:
+            if conn in CLIENTS:
+                CLIENTS.remove(conn)
         try:
             conn.close()
         except OSError:

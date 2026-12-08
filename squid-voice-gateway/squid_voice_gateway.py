@@ -578,6 +578,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split('?')[0]
+        if path == '/tee':
+            # Fired by squid-tts-say with the utterance text. The gateway
+            # checks for listening sockets itself: none → no-op; some →
+            # pull the same PCM from squid-tts and tee it to them.
+            length = int(self.headers.get('Content-Length', 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b'{}')
+                text = str(body.get('text') or '').strip()
+            except (json.JSONDecodeError, ValueError):
+                self._json({'ok': False, 'error': 'invalid JSON'}, 400)
+                return
+            if not text:
+                self._json({'ok': False, 'error': 'empty text'}, 400)
+                return
+            with CLIENTS_LOCK:
+                listeners = len(CLIENTS)
+            if listeners == 0:
+                self._json({'ok': True, 'tee': False,
+                            'detail': 'no listeners; nothing to tee'})
+                return
+            threading.Thread(target=tts_tee, args=(text,),
+                             daemon=True).start()
+            self._json({'ok': True, 'tee': True, 'listeners': listeners})
+            return
         if path == '/start':
             if CAPTURE.try_start():
                 self._json({'ok': True, 'state': 'recording'})

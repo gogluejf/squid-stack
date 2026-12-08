@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid as uuidlib
 from pathlib import Path
@@ -22,6 +23,14 @@ import squid_client  # noqa: E402
 HOME = Path.home()
 MODE = HOME / '.config/squid-sponge/enabled'
 OUTBOX = HOME / '.local/state/squid-sponge/outbox.jsonl'
+# Streamed-audio inbox: the voice gateway drops finished WAVs here (written
+# as *.part, renamed to *.wav atomically). Sponge watches the folder, moves
+# each file to processing/ exactly once, transcribes it with `hex transcribe`
+# and delivers through the SAME pipeline as the chord path. No sockets, no
+# ports — same file-driven pattern as the hotkey file.
+INBOX = HOME / '.local/state/squid-sponge/inbox'
+INBOX_PROCESSING = HOME / '.local/state/squid-sponge/inbox-processing'
+INBOX_POLL_MS = 250
 ICON = Path(__file__).resolve().parent / 'icons/squid-tray-squid.png'
 HOTKEY_FILE = HOME / '.config/squid-sponge/hotkey'
 # Default chord: Ctrl+Shift+Super (Windows key). Override via
@@ -229,8 +238,9 @@ class DeliveryController:
 
     def __init__(self, stop_hex=None, client=None, outbox_path=None,
                  mode_check=None, on_state=None, on_close=None, log=None,
-                 voice_stop=None):
+                 voice_stop=None, transcribe_file=None):
         self.stop_hex = stop_hex or self._default_stop_hex
+        self.transcribe_file = transcribe_file or self._default_transcribe_file
         self.client = client or squid_client
         self.outbox_path = Path(outbox_path) if outbox_path else OUTBOX
         self.mode_check = mode_check or squid_mode
@@ -257,6 +267,64 @@ class DeliveryController:
     def _default_stop_hex():
         r = run(['hex', 'dictation', 'stop', '--print'])
         return r.returncode, r.stdout, r.stderr.strip()
+
+    @staticmethod
+    def _default_transcribe_file(path):
+        """Transcribe a finished WAV via hex's batch path (file trigger).
+
+        Same engine, same exit-code semantics as the chord path: exit 4 =
+        no speech heard. Returns (rc, stdout, stderr). Retries once on a
+        transient failure (hex may be briefly busy)."""
+        rc = stdout = stderr = None
+        for attempt in range(2):
+            r = run(['hex', 'transcribe', str(path), '--json'])
+            rc, stdout, stderr = r.returncode, r.stdout, r.stderr.strip()
+            if rc == 0 or rc == DeliveryController.NO_SPEECH_EXIT:
+                break
+            if attempt == 0:
+                time.sleep(1.5)
+        return rc, stdout, stderr
+
+    def finish_from_file(self, path, runtime_dir=None):
+        """File trigger: transcribe a dropped WAV, then deliver through the
+        exact same tail as finish_capture (mode check → deliver → outbox).
+
+        The capture itself happened elsewhere (the voice gateway streamed the
+        mic and wrote the WAV); sponge only owns transcription + delivery, so
+        hex and the Squid-OS pipeline stay in exactly one place.
+        """
+        self.on_state('Transcribing…')
+        try:
+            rc, stdout, stderr = self.transcribe_file(path)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f'File transcribe failed: {exc}')
+            self.on_state('Failed: transcribe error')
+            return 'failed'
+        if rc == self.NO_SPEECH_EXIT:
+            self.log(f'No speech in {path.name}; discarding')
+            return 'idle'
+        if rc != 0:
+            self.log(f'File transcribe failed: {stderr or f"exit {rc}"}')
+            self.on_state('Failed: transcribe error')
+            return 'failed'
+        text = ''
+        try:
+            reply = json.loads(stdout)
+            text = reply.get('text') or reply.get('transcript') or ''
+        except (json.JSONDecodeError, ValueError):
+            text = stdout
+        if not text.strip():
+            self.log('Empty transcript; closing')
+            return 'idle'
+        # Same mode authority as the chord path: never deliver if the mode
+        # changed while the audio was in flight.
+        if not self.mode_check():
+            request_id = str(uuidlib.uuid4())
+            self._persist(request_id, text.rstrip('\n'), 'mode-changed',
+                          'mode left squid before file delivery; not delivered')
+            self.log('Mode changed; keeping transcript, not delivering')
+            return 'failed'
+        return self.deliver(text, runtime_dir)
 
     # -- outbox helpers ----------------------------------------------------
     def _entry(self, request_id, text, status, error=''):
@@ -547,6 +615,7 @@ class Sponge:
         self.win.add(box)
         self.win.connect('delete-event', lambda *_: True)
         GLib.timeout_add(20, self.poll)
+        GLib.timeout_add(INBOX_POLL_MS, self._inbox_tick)
         GLib.timeout_add(33, self.animate)
         hot = '+'.join('/'.join(n.split('_')[-1] for n in slot)
                        for slot in self.hotkey
@@ -663,6 +732,49 @@ class Sponge:
                 ok, detail = False, str(exc)
             self.GLib.idle_add(callback, ok, detail)
         threading.Thread(target=worker, daemon=True).start()
+
+    def _inbox_tick(self):
+        """Poll the streamed-audio inbox. Each complete *.wav is moved to
+        processing/ exactly once (atomic rename = no double pickup), then
+        transcribed + delivered on a worker thread. Files left in
+        processing/ by a crash are swept back on the next tick."""
+        try:
+            INBOX.mkdir(parents=True, exist_ok=True)
+            INBOX_PROCESSING.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return True
+        # Crash recovery: only files STUCK a long time go back to inbox.
+        # Never sweep files being processed right now (that race re-delivers).
+        cutoff = time.time() - 300
+        for stuck in INBOX_PROCESSING.glob('*.wav'):
+            try:
+                if stuck.stat().st_mtime > cutoff:
+                    continue  # in flight; leave it alone
+                stuck.rename(INBOX / stuck.name)
+                self.delivery.log(f'Recovered stuck capture: {stuck.name}')
+            except OSError:
+                pass
+        for wav in sorted(INBOX.glob('*.wav')):
+            try:
+                wav.rename(INBOX_PROCESSING / wav.name)
+            except OSError:
+                continue  # lost the race; another tick has it
+            threading.Thread(target=self._process_inbox_wav,
+                             args=(INBOX_PROCESSING / wav.name,),
+                             daemon=True).start()
+        return True
+
+    def _process_inbox_wav(self, path):
+        try:
+            result = self.delivery.finish_from_file(path)
+            self.delivery.log(f'Inbox capture {path.name}: {result}')
+        except Exception as exc:  # noqa: BLE001 — never kill the watcher
+            self.delivery.log(f'Inbox capture {path.name} crashed: {exc}')
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
     def _hotkey_file_mtime(self):
         try:

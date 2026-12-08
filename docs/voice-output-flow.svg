@@ -1,0 +1,27 @@
+<svg viewBox="0 0 720 560" xmlns="http://www.w3.org/2000/svg" style="font-family:monospace;font-size:12px"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#a89aa2"/></marker></defs><rect width="720" height="560" fill="#1a1018" rx="12"/><text x="360" y="30" text-anchor="middle" fill="#f0c040" font-size="16" font-weight="bold">Voice Output Flow</text><text x="360" y="48" text-anchor="middle" fill="#a89aa2" font-size="10">say CLI: local always + gateway ping · gateway pulls TTS and decides on listeners</text>
+
+<rect x="250" y="70" width="220" height="60" rx="8" fill="#2a1f28" stroke="#5fd38a" stroke-width="1.5"/><text x="360" y="95" text-anchor="middle" fill="#f4e8e0">Squid-OS (assistant)</text><text x="360" y="113" text-anchor="middle" fill="#a89aa2" font-size="10">final message of the turn</text>
+<line x1="360" y1="130" x2="360" y2="168" stroke="#5fd38a" stroke-width="1.5" marker-end="url(#arrow)"/><text x="372" y="152" text-anchor="start" fill="#a89aa2" font-size="9">calls</text>
+
+<rect x="250" y="170" width="220" height="60" rx="8" fill="#2a1f28" stroke="#f08912" stroke-width="1.5"/><text x="360" y="195" text-anchor="middle" fill="#f4e8e0">squid-tts-say (CLI)</text><text x="360" y="213" text-anchor="middle" fill="#a89aa2" font-size="10">one entry point — skills never</text><text x="360" y="226" text-anchor="middle" fill="#a89aa2" font-size="10">learn about the gateway</text>
+
+<line x1="250" y1="200" x2="160" y2="200" stroke="#f08912" stroke-width="1.5" marker-end="url(#arrow)"/><text x="205" y="192" text-anchor="middle" fill="#a89aa2" font-size="9">1. stream PCM</text>
+<line x1="470" y1="200" x2="580" y2="200" stroke="#3ef0ff" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#arrow)"/><text x="528" y="192" text-anchor="middle" fill="#a89aa2" font-size="9">2. ping /tee</text>
+
+<rect x="20" y="170" width="140" height="60" rx="8" fill="#2a1f28" stroke="#f08912" stroke-width="1.5"/><text x="90" y="190" text-anchor="middle" fill="#f4e8e0">aplay → 🔊 laptop</text><text x="90" y="208" text-anchor="middle" fill="#a89aa2" font-size="10">CLI pipes PCM to</text><text x="90" y="222" text-anchor="middle" fill="#a89aa2" font-size="10">ALSA — ALWAYS plays</text>
+
+<rect x="580" y="170" width="120" height="60" rx="8" fill="#2a1f28" stroke="#3ef0ff" stroke-width="1.5"/><text x="640" y="192" text-anchor="middle" fill="#f4e8e0">voice-gateway</text><text x="640" y="210" text-anchor="middle" fill="#a89aa2" font-size="10">:8820 · /tee</text><text x="640" y="224" text-anchor="middle" fill="#a89aa2" font-size="10">listens? → tee</text>
+
+<line x1="420" y1="230" x2="558" y2="318" stroke="#f08912" stroke-width="1.5" marker-end="url(#arrow)"/><text x="470" y="280" text-anchor="middle" fill="#a89aa2" font-size="9">1b. CLI calls TTS directly</text>
+
+<line x1="620" y1="230" x2="620" y2="318" stroke="#3ef0ff" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#arrow)"/><text x="608" y="278" text-anchor="end" fill="#a89aa2" font-size="9">3a. request PCM</text>
+<line x1="662" y1="318" x2="662" y2="232" stroke="#3ef0ff" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#arrow)"/><text x="672" y="278" text-anchor="start" fill="#a89aa2" font-size="9">3b. PCM chunks</text>
+
+<rect x="540" y="320" width="160" height="60" rx="8" fill="#2a1f28" stroke="#3ef0ff" stroke-width="1.5"/><text x="620" y="342" text-anchor="middle" fill="#f4e8e0">squid-tts :8811</text><text x="620" y="360" text-anchor="middle" fill="#a89aa2" font-size="10">TTS SERVER — generates</text><text x="620" y="374" text-anchor="middle" fill="#a89aa2" font-size="10">PCM, serves HTTP only</text>
+
+<line x1="600" y1="230" x2="185" y2="458" stroke="#3ef0ff" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#arrow)"/><text x="330" y="330" text-anchor="middle" fill="#a89aa2" font-size="9">4. binary PCM frames → open sockets</text>
+
+<rect x="40" y="460" width="160" height="60" rx="8" fill="#2a1f28" stroke="#3ef0ff" stroke-width="1.5" stroke-dasharray="4"/><text x="120" y="485" text-anchor="middle" fill="#f4e8e0">📱 pane playback</text><text x="120" y="503" text-anchor="middle" fill="#a89aa2" font-size="10">Web Audio queue</text><text x="120" y="516" text-anchor="middle" fill="#a89aa2" font-size="10">phone / remote browser</text>
+
+<text x="360" y="545" text-anchor="middle" fill="#a89aa2" font-size="9">solid = always · dashed = only when a socket is open · local speech never depends on the gateway</text>
+</svg>

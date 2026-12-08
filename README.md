@@ -1,12 +1,17 @@
 # squid-stack
 
-Local voice for this machine — **speech in, speech out** — with no cloud and no API keys.
+**Your voice is a first-class input to your OS.** squid-stack is the voice companion for
+[Squid-OS](https://github.com/gogluejf/squid-os) — hold a hotkey, speak, and command your entire
+machine without ever leaving what you're doing. Paired with **OS-Voice** on the Squid-OS side,
+the loop closes: you talk, the harness acts, and it talks back.
 
-The stack owns the whole loop: it captures what you say, turns it into text, delivers that
-text into Squid-OS, and speaks answers back out loud. Everything runs on-device under
-systemd. What makes it interesting is that the same pipeline is reachable three ways — a
-keyboard hotkey, an HTTP/WebSocket control API, or streamed audio — without duplicating the
-delivery logic between them.
+No cloud. No API keys. No accounts. Every byte of speech is captured, transcribed, synthesized
+and reasoned about on your own hardware, under systemd, surviving reboots.
+
+What makes it more than a dictation script is the loop it closes. Speech becomes text, text
+becomes an instruction to the OS, the OS acts, and the result is spoken back — with the same
+pipeline reachable three ways (keyboard hotkey, HTTP/WebSocket control API, streamed audio) and
+never duplicated between them.
 
 ## Architecture
 
@@ -22,13 +27,17 @@ then decides whether to tee TTS out to connected listeners.
 
 ## What it enables
 
-- **Dictation into the terminal.** Hold a chord, speak, release. The transcript lands in the
-  live Squid-OS TUI — no paste, no focus stealing, no clipboard damage.
-- **Speech out.** Agents and scripts speak their replies with `squid-tts-say`, either directly
-  or through the gateway so a remote listener hears them too.
-- **Voice control from anywhere on the tailnet.** The gateway exposes start/stop/status and a
-  WebSocket control channel, so a phone or a companion device is just another client.
-- **Headless, reboot-safe.** Every piece is a systemd unit. No interactive setup after install.
+- **Full OS control by voice.** Your speech reaches the Squid-OS harness as if you typed it —
+  so it can drive files, tools, terminals and the whole machine. Speak instead of switching
+  windows.
+- **A real conversation, not a one-way pipe.** OS-Voice speaks the harness's responses back, so
+  you get status and results audibly while your eyes stay on the work.
+- **Dictation that respects your context.** Hold a chord, speak, release. The transcript lands in
+  the live TUI — no paste, no focus stealing, no clipboard damage, and delivery mid-stream or
+  mid-tool-call.
+- **Voice from anywhere on the tailnet.** The gateway exposes start/stop/status and a WebSocket
+  control channel, so a phone or a companion device is just another client.
+- **Headless and reboot-safe.** Every piece is a systemd unit. No interactive setup after install.
 
 ## Components
 

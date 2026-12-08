@@ -59,6 +59,20 @@ def join_text(args) -> str:
     return " ".join(args.text).strip()
 
 
+def ping_gateway_tee(text: str):
+    """Fire-and-forget: ask the voice gateway to tee this utterance to open
+    sockets. The gateway checks for listeners itself and does nothing when
+    none are connected. NEVER fails the local speech: any error is silent."""
+    try:
+        req = urllib.request.Request(
+            f"{os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')}/tee",
+            data=json.dumps({"text": text}).encode(),
+            headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass  # gateway down/unreachable: local speech continues unaffected
+
+
 def cmd_speak_raw(args):
     """Stream RAW PCM (no WAV header) from /tts/raw — true streaming.
 
@@ -70,6 +84,9 @@ def cmd_speak_raw(args):
     text = join_text(args)
     if not text:
         die("no text (give TEXT... or use --stdin)", 2)
+    # Remote listeners (if any) get the same utterance via the gateway tee.
+    # Fire-and-forget: never blocks or breaks local playback.
+    ping_gateway_tee(text)
     lang = {"en": "english", "fr": "french"}.get(args.language, args.language)
     payload = {"text": text, "language": lang}
     if args.voice:

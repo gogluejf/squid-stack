@@ -667,7 +667,14 @@ class Sponge:
         # Meter the same default source configured in Hex. Never save audio.
         try:
             settings = json.loads((HOME / '.local/share/hex/settings.json').read_text())
-            if settings.get('microphone') is not None:
+            mic = settings.get('microphone')
+            # Voice glow fix (2026-12-08): the old guard bailed out whenever
+            # ANY 'microphone' key was present, so Hex's default "auto" value
+            # killed the meter — audio_level stayed 0 and the ripple effect
+            # never fired. Now we only skip when Hex is pinned to a specific
+            # non-auto source; "auto"/empty/absent means the default source,
+            # which pulsesrc meters correctly.
+            if mic not in (None, 'auto', ''):
                 print('Voice glow unavailable: Hex uses a custom microphone', flush=True)
                 return
             gi = __import__('gi')

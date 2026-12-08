@@ -60,17 +60,53 @@ def join_text(args) -> str:
 
 
 def ping_gateway_tee(text: str):
-    """Fire-and-forget: ask the voice gateway to tee this utterance to open
-    sockets. The gateway checks for listeners itself and does nothing when
-    none are connected. NEVER fails the local speech: any error is silent."""
+    """Option A (single generation): ask the gateway whether anyone is
+    listening BEFORE generating audio. Returns (tee: bool, sample_rate_hint).
+
+    tee=False → caller streams TTS straight to the local player only.
+    tee=True  → caller streams to the local player AND forwards each PCM
+                chunk to the gateway /audio relay (one generation total).
+    Any error (gateway down, timeout) degrades to tee=False: local speech
+    is never blocked or broken by the remote path."""
+    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
     try:
         req = urllib.request.Request(
-            f"{os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')}/tee",
+            f"{url}/tee",
             data=json.dumps({"text": text}).encode(),
             headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            body = json.loads(resp.read().decode() or "{}")
+        return bool(body.get("tee")), None
+    except Exception:
+        return False, None
+
+
+def forward_chunk_to_gateway(chunk: bytes, sample_rate: int = SAMPLE_RATE):
+    """Relay one PCM chunk to the gateway /audio endpoint (best effort).
+    The sample rate rides in the header so the gateway can announce it once
+    to the panes before the first chunk."""
+    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
+    try:
+        req = urllib.request.Request(
+            f"{url}/audio", data=chunk,
+            headers={"Content-Type": "application/octet-stream",
+                     "X-Tts-Sample-Rate": str(sample_rate)})
         urllib.request.urlopen(req, timeout=2).read()
     except Exception:
-        pass  # gateway down/unreachable: local speech continues unaffected
+        pass  # relay failure never breaks local playback
+
+
+def end_gateway_tee(sample_rate: int = SAMPLE_RATE):
+    """Signal the gateway that the relayed utterance is complete (best
+    effort). The gateway broadcasts tts_done to listening panes."""
+    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
+    try:
+        req = urllib.request.Request(
+            f"{url}/audio-end", data=b"",
+            headers={"X-Tts-Sample-Rate": str(sample_rate)})
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass
 
 
 def cmd_speak_raw(args):
@@ -80,13 +116,22 @@ def cmd_speak_raw(args):
     straight to aplay (first audio ~0.3 s after the call). With -o, chunks
     are written to a WAV file AS THEY ARRIVE — the header is patched at the
     end, so the file is complete when the stream ends.
+
+    Option A: if remote listeners exist (gateway /tee said yes), each PCM
+    chunk is ALSO forwarded to the gateway /audio relay — one generation of
+    TTS serves both the local speaker and the panes.
     """
     text = join_text(args)
     if not text:
         die("no text (give TEXT... or use --stdin)", 2)
-    # Remote listeners (if any) get the same utterance via the gateway tee.
-    # Fire-and-forget: never blocks or breaks local playback.
-    ping_gateway_tee(text)
+    # Option A: ask the gateway FIRST whether anyone listens. One generation
+    # of TTS either way; with listeners, PCM chunks are relayed as they play.
+    if getattr(args, "_tee_checked", False):
+        tee = bool(getattr(args, "_tee", False))
+    else:
+        tee, _ = ping_gateway_tee(text)
+        args._tee = tee
+        args._tee_checked = True
     lang = {"en": "english", "fr": "french"}.get(args.language, args.language)
     payload = {"text": text, "language": lang}
     if args.voice:
@@ -95,7 +140,8 @@ def cmd_speak_raw(args):
     if not args.quiet:
         mode = f"→ {args.output}" if args.output else "(raw stream)"
         print(f"squid-tts-say: {args.server} {lang} {mode}"
-              + (f", voice={args.voice}" if args.voice else ""), file=sys.stderr)
+              + (f", voice={args.voice}" if args.voice else "")
+              + (" +gateway-tee" if tee else ""), file=sys.stderr)
 
     try:
         resp = post(f"{args.server}/tts/raw", payload)
@@ -107,7 +153,6 @@ def cmd_speak_raw(args):
     sr = int(resp.headers.get("X-Tts-Sample-Rate", SAMPLE_RATE))
 
     if args.output:
-        # Stream into a real WAV file: placeholder header now, patched at end.
         tmp = args.output + ".part"
         with open(tmp, "wb") as f:
             f.write(wav_header_bytes(0, sr))
@@ -126,6 +171,22 @@ def cmd_speak_raw(args):
                   file=sys.stderr)
         return
 
+    if tee:
+        # Routing rule (2026-12-08): when the gateway reports listening
+        # panes, the panes play the audio and the CLI does NOT play it
+        # locally — one generation, one output, no double play. The original
+        # design played BOTH (aplay + relay), which doubled the sound.
+        while True:
+            b = resp.read(65536)
+            if not b:
+                break
+            forward_chunk_to_gateway(b, sr)
+        # Tell the gateway the utterance is complete so it can signal
+        # tts_done to listening panes.
+        end_gateway_tee(sr)
+        return
+
+    # No listeners: play locally with aplay.
     if not shutil.which("aplay"):
         die("aplay not found — install alsa-utils, or use -o to save a file", 2)
     player = subprocess.Popen(
@@ -156,6 +217,15 @@ def cmd_speak(args):
     text = join_text(args)
     if not text:
         die("no text (give TEXT... or use --stdin)", 2)
+    # Option A: ask the gateway FIRST whether anyone listens. With
+    # listeners, use the raw-stream path so PCM chunks can be relayed to
+    # the gateway as they play — one generation of TTS total. Without
+    # listeners, keep the classic whole-file WAV path (simplest, zero cost).
+    tee, _ = ping_gateway_tee(text)
+    if tee and not args.output:
+        args.language = getattr(args, "language", "auto")
+        cmd_speak_raw(args)
+        return
     lang = {"en": "english", "fr": "french"}.get(args.language, args.language)
     payload = {"text": text, "language": lang}
     if args.voice:

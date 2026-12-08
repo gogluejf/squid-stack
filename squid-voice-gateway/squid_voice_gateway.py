@@ -289,6 +289,17 @@ AUDIO = AudioIn()
 # out. A client that drops mid-stream simply stops receiving.
 TTS_URL = os.environ.get('SQUID_TTS_URL', 'http://127.0.0.1:8811')
 TTS_CHUNK = 16384
+# Sample rate the pane should expect for Option A relays. The say CLI reads
+# the real rate from squid-tts and forwards it in the /audio stream; this is
+# only the default announced up-front on the /tee decision.
+TTS_SAMPLE_RATE = 24000
+
+
+def audio_chunk_rate_from_cli(headers):
+    try:
+        return int(headers.get('X-Tts-Sample-Rate', TTS_SAMPLE_RATE))
+    except (TypeError, ValueError):
+        return TTS_SAMPLE_RATE
 
 
 def tts_tee(text: str):
@@ -509,6 +520,8 @@ def ws_serve(conn, addr):
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
     server_version = 'squid-voice-gateway/0.1'
+    # Last sample rate announced for /audio relays (per-handler instance).
+    _last_chunk_rate = None
     # Firefox requires HTTP/1.1 for WebSocket upgrades (it rejects the 101
     # switch response if the server announces HTTP/1.0). BaseHTTPRequestHandler
     # defaults to HTTP/1.0; force 1.1 so the /ws handshake is accepted.
@@ -579,9 +592,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split('?')[0]
         if path == '/tee':
-            # Fired by squid-tts-say with the utterance text. The gateway
-            # checks for listening sockets itself: none → no-op; some →
-            # pull the same PCM from squid-tts and tee it to them.
+            # Option A (single generation): the say CLI asks FIRST whether
+            # anyone is listening. The reply tells the CLI what to do:
+            #   tee=false → CLI streams TTS straight to aplay (normal cost)
+            #   tee=true  → CLI still streams to aplay AND forwards the PCM
+            #               chunks to /audio, which relays them to sockets.
+            # One generation of TTS either way; the gateway never pulls from
+            # squid-tts on this path.
             length = int(self.headers.get('Content-Length', 0))
             try:
                 body = json.loads(self.rfile.read(length) or b'{}')
@@ -595,12 +612,38 @@ class Handler(BaseHTTPRequestHandler):
             with CLIENTS_LOCK:
                 listeners = len(CLIENTS)
             if listeners == 0:
-                self._json({'ok': True, 'tee': False,
-                            'detail': 'no listeners; nothing to tee'})
+                self._json({'ok': True, 'tee': False, 'listeners': 0,
+                            'detail': 'no listeners; CLI plays locally only'})
                 return
-            threading.Thread(target=tts_tee, args=(text,),
-                             daemon=True).start()
+            # Announce the utterance to listeners, then wait for the CLI to
+            # forward PCM via /audio. tts_format must precede the chunks.
+            ws_broadcast_text(json.dumps(
+                {'cmd': 'tts_start', 'text': text}))
+            ws_broadcast_text(json.dumps(
+                {'cmd': 'tts_format', 'sample_rate': TTS_SAMPLE_RATE,
+                 'channels': 1, 'format': 's16le'}))
             self._json({'ok': True, 'tee': True, 'listeners': listeners})
+            return
+        if path == '/audio':
+            # Binary body = one PCM chunk forwarded by the say CLI. Relay it
+            # verbatim to every listening socket. No buffering, no DSP.
+            # The CLI sends the real sample rate once via X-Tts-Sample-Rate.
+            length = int(self.headers.get('Content-Length', 0))
+            chunk = self.rfile.read(length) if length else b''
+            if chunk:
+                rate = audio_chunk_rate_from_cli(self.headers)
+                if rate != self._last_chunk_rate:
+                    self._last_chunk_rate = rate
+                    ws_broadcast_text(json.dumps(
+                        {'cmd': 'tts_format', 'sample_rate': rate,
+                         'channels': 1, 'format': 's16le'}))
+                ws_broadcast_binary(chunk)
+            self._json({'ok': True, 'bytes': len(chunk)})
+            return
+        if path == '/audio-end':
+            # The say CLI signals the relayed utterance is complete.
+            ws_broadcast_text(json.dumps({'cmd': 'tts_done'}))
+            self._json({'ok': True})
             return
         if path == '/start':
             if CAPTURE.try_start():

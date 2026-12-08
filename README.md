@@ -20,10 +20,9 @@ never duplicated between them.
 The full loop: capture paths, STT, transcript correction, delivery into Squid-OS, and speech
 out. Solid lines are the live path, dashed ones conditional.
 
-![Voice Output Flow](docs/voice-output-flow.svg)
-
-The output side in detail — `squid-tts-say` always speaks locally and pings the gateway, which
-then decides whether to tee TTS out to connected listeners.
+One rule the diagram encodes: **local speech never depends on the gateway.** `squid-tts-say`
+always plays to the desktop speaker; the `/tee` to connected listeners is a fire-and-forget
+addition, never the only route.
 
 ## What it enables
 

@@ -1,215 +1,129 @@
 # squid-stack
 
-Local voice stack — **STT** (speech-to-text) and **TTS** (text-to-speech). No cloud, no API keys — everything runs on this machine.
+Local voice for this machine — **speech in, speech out** — with no cloud and no API keys.
 
-## STT — Speech to Text (dictation)
+The stack owns the whole loop: it captures what you say, turns it into text, delivers that
+text into Squid-OS, and speaks answers back out loud. Everything runs on-device under
+systemd. What makes it interesting is that the same pipeline is reachable three ways — a
+keyboard hotkey, an HTTP/WebSocket control API, or streamed audio — without duplicating the
+delivery logic between them.
 
-Speak → text appears at your cursor.
+## Architecture
 
-| Piece | Role | Model |
-|-------|------|-------|
-| **Hex** (anomalyco) | Voice dictation app — captures audio, transcribes, pastes text | Parakeet v3 (25 EU languages, ~739 MB, Vulkan iGPU or CPU) |
-| **OpenCode V2** (anomalyco) | LLM service Hex talks to for context-aware correction | — |
-| **Ollama** | Local runtime serving the correction LLM to OpenCode | qwen3:1.7b (~1.2 GB, CPU) |
+![Voice Flow](docs/voice-flow.svg)
+
+The full loop: capture paths, STT, transcript correction, delivery into Squid-OS, and speech
+out. Solid lines are the live path, dashed ones conditional.
+
+![Voice Output Flow](docs/voice-output-flow.svg)
+
+The output side in detail — `squid-tts-say` always speaks locally and pings the gateway, which
+then decides whether to tee TTS out to connected listeners.
+
+## What it enables
+
+- **Dictation into the terminal.** Hold a chord, speak, release. The transcript lands in the
+  live Squid-OS TUI — no paste, no focus stealing, no clipboard damage.
+- **Speech out.** Agents and scripts speak their replies with `squid-tts-say`, either directly
+  or through the gateway so a remote listener hears them too.
+- **Voice control from anywhere on the tailnet.** The gateway exposes start/stop/status and a
+  WebSocket control channel, so a phone or a companion device is just another client.
+- **Headless, reboot-safe.** Every piece is a systemd unit. No interactive setup after install.
+
+## Components
+
+| Component | Folder | Role |
+|-----------|--------|------|
+| **Hex** | — | STT engine (external). Parakeet v3, 25 EU languages, Vulkan iGPU. |
+| **OpenCode + Ollama** | `systemd/` | Context-aware transcript correction. qwen3:1.7b on CPU. |
+| **squid-tts** | `squid-tts/` | TTS server. EN+FR resident in RAM, auto language detect, pluggable backend. → [its README](squid-tts/README.md) |
+| **squid-voice-gateway** | `squid-voice-gateway/` | Control plane: HTTP + WebSocket, streamed audio, TTS tee. → [its DESIGN.md](squid-voice-gateway/DESIGN.md) |
+| **squid-sponge** | `squid-sponge/` | Desktop skin — hotkey capture and delivery. The proven path the others reuse. |
+| **hex-enter** | `hex-enter/` | Small daemon: presses Enter after each Hex dictation. |
+| **squid-tray** | `squid-tray/` | Top-bar icon; toggles the services above. |
+| **squid-companion** | `squid-companion/` | Wear OS watch control. **Design only, not implemented.** |
+
+Two rules keep this from sprawling. The gateway is a **thin orchestrator** — it moves bytes and
+calls engines, it never does audio math. And capture/delivery logic lives in exactly one place;
+sponge, the gateway, and the companion are all skins over it.
+
+## Surfaces
+
+**Desktop** — hold **Ctrl+Shift+Space**, speak, release. `hex-enter` fires the confirming
+Enter; `squid-tray` toggles things from the top bar.
+
+**Server / remote** — the gateway on `:8820`:
 
 ```
-speak → [Hex / Parakeet v3] → raw transcript
-      → [OpenCode → Ollama / qwen3:1.7b] → corrected text
-      → pasted at cursor (~0.5s ASR + 0.5–1s correction)
+POST /start · /stop          drive dictation
+GET  /status · /health       state and readiness
+POST /tee                    listen-check + TTS tee on an HTTP ping
+WS   /ws                     {"cmd":"start"|"stop"|"status"|"stream_start"|"stream_stop"}
+POST /audio · /audio-end     streamed PCM → WAV → sponge inbox
 ```
 
-Plus Hex's vocabulary list (`hex vocabulary add "Squid-OS" --sounds-like "squid os, skwid os"`) biases transcription toward your terms.
+Streamed audio is transcribed by sponge through its own pipeline — the gateway deliberately
+calls no STT and no delivery code of its own.
 
-## TTS — Text to Speech
+**Speaking** — `squid-tts-say "bonjour"` on a laptop, or let the gateway tee it out to
+connected listeners.
 
-Text → natural audio, locally.
+## TTS backends
 
-| Piece | Role | Model |
-|-------|------|-------|
-| **Pocket TTS** (Kyutai) | Lightweight TTS app + CLI + local HTTP server — **CPU-only by design**, does NOT use VRAM | default ~85M params; tiny variants down to 1.9M (`english_2m_2026-10`) |
-
-```
-text → [pocket-tts / CPU, 2 cores] → wav/mp3 (~200ms to first chunk, ~6x real-time)
-```
-
-Quick start:
-
-```bash
-uvx pocket-tts generate                                    # zero-install one-shot
-uvx pocket-tts generate --text "hello" --voice estelle     # French voice
-uvx pocket-tts serve                                       # local HTTP server
-# voice cloning: --voice my-recording.wav
-```
-
-Languages: EN, FR, DE, PT, IT, ES, NL (+ more planned). Voices catalog on Hugging Face (`kyutai/tts-voices`). Code MIT, weights CC-BY-4.0.
-
-## Models Summary
-
-| Model | Direction | Size | Runs on | Job |
-|-------|-----------|------|---------|-----|
-| **Parakeet v3** (25 European languages) | ~739 MB | iGPU via Vulkan (CPU fallback) | Speech-to-text, EN+FR auto-detected per utterance, streams live. NOT "Unified English" (that one is EN-only) |
-| **qwen3:1.7b** (Ollama) | STT | ~1.2 GB | CPU | LLM correction of transcripts |
-| **Pocket TTS** (default / 2M–85M) | TTS | ~0.1–0.5 GB | CPU only (2 cores) | Text-to-speech, 7+ languages, voice cloning |
-
-Rejected alternatives (Nov 7 session): Whisper large-v3 (~3 GB, slower), Qwen 2.5 7B (~4.7 GB, overkill for sentence cleanup).
-
-## Requirements
-
-- Ubuntu 24.04 (glibc ≥ 2.36 — **22.04 has 2.35 and won't run Hex**)
-- AVX2 CPU ✓ (Ryzen 7 7840U)
-- Vulkan iGPU driver ✓ (Radeon 780M) — used by STT only; TTS stays on CPU
-- Python 3.10–3.14 + PyTorch 2.5+ (CPU build) for Pocket TTS
-- ~4 GiB free RAM for the LLM
+The server picks a provider from `~/.config/squid-tts/settings.json`. **Pocket** (Kyutai) is the
+default: CPU-only, ~85M params, no VRAM. **Supertonic 3** is the alternative: one multilingual
+ONNX model, 44.1 kHz, built-in voices M1–M5 / F1–F5. Both stream chunked WAV, so audio starts
+while synthesis continues.
 
 ## Install
 
 ```sh
-bash squid-stack.sh   # STT stack — idempotent, skips what's installed
-uvx pocket-tts generate     # TTS — nothing to install, uv handles it
+bash squid-stack.sh          # STT stack — idempotent, skips what's installed
+bash squid-tts/install.sh    # TTS server (default backend: pocket)
+bash squid-sponge/install.sh # desktop hotkey path (needs GUI)
+bash squid-tray/install.sh   # top-bar icon (needs GUI)
 ```
 
-Then manually in Hex: set shortcut (hold Alt), language, add vocabulary terms.
+No installer ever invokes sudo. Then configure Hex by hand: shortcut, language, vocabulary
+terms (`hex vocabulary add "Squid-OS" --sounds-like "squid os, skwid os"`).
+
+## Requirements
+
+- Ubuntu 24.04+ — glibc ≥ 2.36. **22.04 has 2.35 and cannot run Hex.**
+- AVX2 CPU (Ryzen 7 7840U) and a Vulkan iGPU driver (Radeon 780M); iGPU is STT-only, TTS stays on CPU.
+- Python 3.10–3.14, PyTorch 2.5+ (CPU build), ~4 GiB free RAM for the correction LLM.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s squid-sponge -p "test_*.py"
+```
+
+Headless-safe: no model calls, no keystroke injection, no GTK. The integration suite drives the
+real delivery controller against a fake `squid-os` CLI shim and real Unix sockets, covering the
+happy path and every failure mode (retry, permanent rejection, ambiguous target, launch timeout,
+session mismatch, outbox persistence).
+
+Manual acceptance items that cannot be automated are tracked in `squid-sponge` — editor/clipboard
+integrity, delivery mid-stream and mid-tool-call, batch ordering, and queue survival across a TUI
+restart.
+
+## Known limits
+
+- Two live TUI instances → delivery refuses rather than guessing a target.
+- The sponge needs a graphical X11 session and `python3-xlib`.
+- `squid-companion` (watch) and the `voice-core` shared-lib refactor are still design-stage.
+- The gateway binds `0.0.0.0` by default (`VOICE_GATEWAY_HOST`); reach it over Tailscale, not the open internet.
 
 ## Links
 
-- **Hex:** https://github.com/anomalyco/hex (local voice dictation, by anomalyco)
-- **OpenCode:** https://github.com/anomalyco/opencode
-- **Ollama:** https://ollama.com · model: `qwen3:1.7b`
-- **Pocket TTS:** https://github.com/kyutai-labs/pocket-tts · blog: kyutai.org/blog/2026-05-04-pocket-tts-multilingual
+- **Hex:** https://github.com/anomalyco/hex · **OpenCode:** https://github.com/anomalyco/opencode
+- **Ollama:** https://ollama.com (`qwen3:1.7b`)
+- **Pocket TTS:** https://github.com/kyutai-labs/pocket-tts · voices: `kyutai/tts-voices`
+- **Supertonic:** https://github.com/supertone-inc — model downloads on first run (~400 MB)
 
-## Notes
+## Provenance
 
-- STT plan originated in session `2026-11-07_20-18-30-stt`
-- OS upgrade decision (22.04 → 24.04 for glibc) in session `2026-11-08_14-50-18-upgrade-linux`
-- Pocket TTS: https://github.com/kyutai-labs/pocket-tts · blog: kyutai.org/blog/2026-05-04-pocket-tts-multilingual
-
-### Hex Sponge SQUID delivery — launch when Squid is absent
-
-When no live `squid-os` TUI instance is discovered, the sponge does not send
-blind: it takes a per-user flock (`tui-launch.lock` in the squid-os runtime
-dir), rechecks for live instances under the lock (two simultaneous senders
-therefore launch exactly one terminal), then spawns the configured terminal
-argv detached running `squid-os tui --input-instance <fresh-uuid>` — no
-transcript in argv, no `run`/prompt prefill, standard auth/configuration
-inherited. Readiness is proven by a real `input status` roundtrip against the
-new instance (socket publication alone is not enough), polled with bounded
-backoff until `READY_TIMEOUT` (15 s). The session identity captured at
-readiness is revalidated before submit; a changed session rejects visibly
-rather than rerouting. Any launch failure or timeout keeps the original UUID
-and transcript in the outbox (`~/.local/state/squid-sponge/outbox.jsonl`)
-with a visible error badge. The terminal argv is configurable via the
-`SQUID_OS_TERMINAL` environment variable (shell-style string); the binary
-resolves via `SQUID_OS_BIN` / PATH / the known source build.
-
-## Voice Stack — hex-enter + squid-sponge + squid-tray
-
-Three independent services, each in its own folder:
-
-| Service | Folder | What it does |
-|---------|--------|-------------|
-| **hex-enter** | `hex-enter/` | Headless daemon: fires Enter after each Hex dictation |
-| **squid-sponge** | `squid-sponge/` | Soaks Hex paste, delivers transcript to Squid-OS input queue |
-| **squid-tray** | `squid-tray/` | Top-bar icon: right-click menu to switch OFF / ENTER / SQUID |
-
-### hex-enter
-
-Watches `~/.local/share/hex/history.json`; on new entry, presses Enter via xdotool.
-
-- Config: `~/.config/hex-enter/enabled` (file exists = on), `delay_ms`
-- State: `~/.local/state/hex-enter/captures.log`, `last_id`
-- Toggle: `hex-enter-toggle [on|off|status|delay <ms>]`
-
-### squid-sponge
-
-Hold **Ctrl+Shift+Space** to dictate into a floating sponge card; on release
-the transcript is delivered to a running `squid-os` TUI's input queue.
-
-- Config: `~/.config/squid-sponge/enabled` (file exists = on), `hotkey`
-- State: `~/.local/state/squid-sponge/outbox.jsonl`
-
-### squid-tray (icon)
-
-The top-bar icon controls both services via their enabled files. Right-click
-menu: OFF / ENTER / SQUID + delay presets. No own config — it reads/writes
-the other two's state.
-
-### Delivery states
-
-Each capture gets a stable request id and a badge that walks through:
-`Transcribing… → Sending… → Queued` (or a visible `Failed: …`). The outbox
-records the final state per entry:
-
-- `queued` — gateway acknowledged admission (accepted/pending/injected/paused).
-- `rejected:<code>` — permanent rejection (e.g. `queue_full`, `ambiguous_target`,
-  `launch_timeout`, `session_changed`). Never auto-retried.
-- `uncertain` — retries exhausted and no confirmed receipt; kept for review.
-- `mode-changed` — sponge disabled mid-capture; transcript kept, not sent.
-- Legacy statuses (`x-events-sent`, `pending-squid-delivery`) belong to the old
-  xdotool prototype and pass through the outbox byte-for-byte, untouched.
-
-Uncertain sends retry up to 3× with the **same** id (server-side dedup keeps
-them unique), then query the receipt once before giving up. A permanent
-rejection is final — querying it could resurrect a discarded entry as accepted.
-
-### Outbox location & manual review
-
-Outbox: `~/.local/state/squid-sponge/outbox.jsonl` (created `0600`). Entries
-are appended before any send (a crash never loses a capture) and updated in
-place by request id; nothing is ever deleted. **Legacy entries require manual
-review** — they have no stable id/receipt and are never replayed automatically.
-To inspect: `cat ~/.local/state/squid-sponge/outbox.jsonl`.
-
-### Environment overrides
-
-- `SQUID_OS_BIN` — explicit path to the `squid-os` binary (else PATH, else the
-  known source build `/home/goglue/src/squid-os/bin/squid-os`).
-- `SQUID_OS_TERMINAL` — shell-style argv prefix for the launch-when-absent
-  terminal (else the first of `x-terminal-emulator`, `gnome-terminal`,
-  `xfce4-terminal`, `konsole`, `xterm` found on PATH).
-- `SQUID_RUNTIME_DIR` — override the runtime dir where `<instance>.sock` files
-  live (default `$XDG_RUNTIME_DIR/squid-os`, fallback `~/.run/squid-os`).
-
-### Install
-
-```sh
-bash hex-enter/install.sh     # headless Enter daemon
-bash squid-sponge/install.sh  # sponge + delivery (needs GUI)
-bash squid-tray/install.sh    # top-bar icon (needs GUI)
-```
-
-Or run `squid-stack.sh` which calls all three in sequence.
-
-### Running the tests
-
-```sh
-cd squid-stack && python3 -m unittest discover -s squid-sponge -p "test_*.py"
-```
-
-Headless-safe: no paid model calls, no live keystroke injection, no GTK. The
-integration suite drives the real `DeliveryController` + `squid_client` against
-a fake `squid-os` CLI subprocess shim and real Unix sockets in a temp runtime
-dir, covering the capture-to-queue happy path and every error path (uncertain→
-retry→receipt, permanent rejection, ambiguous multi-instance, zero-instance→
-launch→ready→send, launch timeout, session mismatch, outbox persistence/perms).
-
-### Known limitations
-
-- Two live TUI instances → delivery refuses (`ambiguous_target`) rather than
-  guessing a window; pick one explicitly.
-- Launch-when-absent opens a real terminal; readiness is capped at 15 s.
-- Legacy xdotool outbox entries are preserved but never replayed.
-- The sponge needs a graphical session (X11) and `python3-xlib`.
-
-### Manual acceptance checklist (real-TUI items that can't be automated)
-
-Run these by hand against a live `squid-os` TUI; none are covered by the
-automated suite:
-
-- [ ] Editor focus and clipboard are unchanged after a SQUID capture/delivery.
-- [ ] A real TUI receives the message while it is streaming a response.
-- [ ] A real TUI receives the message while it is executing a tool.
-- [ ] Batched captures show correct counters and preserve ordering.
-- [ ] An approval-pending TUI accepts the queued message without dropping it.
-- [ ] With two live instances, delivery refuses visibly (no guessed target).
-- [ ] Restart/retry: a failed capture stays in the outbox and can be re-sent.
-- [ ] Queue persists across a TUI restart (entries survive, ids stay stable).
+Rejected alternatives (Nov 7 session): Whisper large-v3 (~3 GB, slower) and Qwen 2.5 7B
+(~4.7 GB, overkill for sentence cleanup). The 22.04 → 24.04 upgrade was driven entirely by
+glibc and Hex.

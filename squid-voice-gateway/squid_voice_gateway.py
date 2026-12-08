@@ -10,6 +10,15 @@ companion, a phone, curl) start and stop sponge dictation:
                            squid-os input gateway (same pipeline sponge uses)
     GET  /status         → {"state": "idle"|"recording", ...}
 
+WS control channel ({"cmd":"start"|"stop"|"status"}) plus STREAMED audio:
+{"cmd":"stream_start"} begins a streamed capture (binary PCM frames are
+accumulated), {"cmd":"stream_stop"} writes the finished WAV into sponge's
+inbox. Sponge's watcher transcribes it (`hex transcribe`) and delivers through
+its existing pipeline. The gateway calls NO hex and NO squid_client for
+streamed audio — sponge owns transcription + delivery (DESIGN.md: no
+duplicated pipeline). No virtual sinks or chord presses: nothing
+audio-stack-specific, so this ports anywhere.
+
 Design rules (see DESIGN.md):
   - Thin orchestrator: moves bytes, calls two engines (Hex STT, squid-os
     delivery). No DSP, no audio math.
@@ -22,6 +31,7 @@ Design rules (see DESIGN.md):
 """
 import base64
 import hashlib
+import io
 import json
 import os
 import struct
@@ -182,6 +192,96 @@ def _deliver(text):
         return f'delivery failed: {exc}'
 
 
+# ── Audio IN — streamed mic → WAV → sponge inbox ────────────────────────────
+# The pane streams mic PCM as binary WS frames. The gateway accumulates them
+# and, on stream_stop, writes a WAV into sponge's inbox (~/.local/state/
+# squid-sponge/inbox). Sponge's watcher transcribes it (`hex transcribe`) and
+# delivers through its existing pipeline. The gateway calls NO hex and NO
+# squid_client: sponge owns transcription + delivery (DESIGN.md: no duplicated
+# pipeline). No virtual sinks, no default-source games, no chord presses —
+# nothing audio-stack-specific, so this ports anywhere.
+AUDIO_RATE = 48000
+AUDIO_CHANNELS = 1
+AUDIO_MAX_FRAME = 48000 * 2 * 4  # 4 s of mono s16le
+SPONGE_INBOX = Path.home() / '.local/state/squid-sponge/inbox'
+
+
+def wav_bytes(pcm: bytes, rate=AUDIO_RATE, channels=AUDIO_CHANNELS):
+    """Wrap raw s16le PCM in a minimal WAV container (stdlib struct only)."""
+    byte_rate = rate * channels * 2
+    return (b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVE'
+            + b'fmt ' + struct.pack('<IHHIIHH', 16, 1, channels, rate,
+                                    byte_rate, channels * 2, 16)
+            + b'data' + struct.pack('<I', len(pcm)) + pcm)
+
+
+class AudioIn:
+    """Accumulates streamed mic PCM for ONE active capture. On stop(), writes
+    the WAV atomically (*.part → rename) into sponge's inbox."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pcm = []
+        self.active = False
+        self.frames = 0
+        self.bytes_total = 0
+        self.error = None
+
+    def start(self):
+        with self._lock:
+            if self.active:
+                return False, 'already streaming'
+            self.active = True
+            self._pcm = []
+            self.frames = 0
+            self.bytes_total = 0
+            self.error = None
+        return True, 'streaming started'
+
+    def feed(self, pcm: bytes):
+        with self._lock:
+            if not self.active:
+                return False
+            if len(pcm) > AUDIO_MAX_FRAME or len(pcm) % 2:
+                self.error = 'frame too large or malformed'
+                return False
+            self.frames += 1
+            self.bytes_total += len(pcm)
+            self._pcm.append(pcm)
+            return True
+
+    def finish(self):
+        """Write the accumulated WAV into sponge's inbox. Returns the reply
+        dict. Atomic: write *.part then rename, so sponge only ever sees
+        complete files."""
+        with self._lock:
+            if not self.active:
+                return {'ok': False, 'error': 'not streaming'}
+            self.active = False
+            pcm = b''.join(self._pcm)
+            self._pcm = []
+        if not pcm:
+            return {'ok': True, 'detail': 'no audio received; nothing dropped'}
+        try:
+            SPONGE_INBOX.mkdir(parents=True, exist_ok=True)
+            name = f'stream-{uuidlib.uuid4().hex[:12]}'
+            part = SPONGE_INBOX / f'{name}.part'
+            final = SPONGE_INBOX / f'{name}.wav'
+            part.write_bytes(wav_bytes(pcm))
+            part.rename(final)
+        except OSError as exc:
+            return {'ok': False, 'error': f'inbox write failed: {exc}'}
+        return {'ok': True, 'detail': f'wav dropped for sponge: {final.name}'}
+
+    def snapshot(self):
+        with self._lock:
+            return {'streaming': self.active, 'frames': self.frames,
+                    'bytes': self.bytes_total, 'error': self.error}
+
+
+AUDIO = AudioIn()
+
+
 # ── WebSocket (control channel) ──────────────────────────────────────────────
 # Minimal stdlib WebSocket endpoint for the CONTROL channel: text frames in
 # ({"cmd":"start"|"stop"|"status"}), JSON text frames out. Audio streaming
@@ -241,6 +341,16 @@ def ws_handle_control(conn, cmd_obj):
     """Execute a control command against the shared CAPTURE machine and
     return the JSON reply object."""
     cmd = cmd_obj.get('cmd')
+    if cmd == 'stream_start':
+        ok, detail = AUDIO.start()
+        return {'ok': ok, 'cmd': 'stream_start', 'detail': detail,
+                **({'error': detail} if not ok else {})}
+    if cmd == 'stream_stop':
+        reply = AUDIO.finish()
+        reply['cmd'] = 'stream_stop'
+        return reply
+    if cmd == 'stream_status':
+        return {'ok': True, 'cmd': 'stream_status', **AUDIO.snapshot()}
     if cmd == 'start':
         if CAPTURE.try_start():
             return {'ok': True, 'cmd': 'start', 'state': 'recording'}
@@ -268,6 +378,12 @@ def ws_serve(conn, addr):
                 break
             if opcode == 0x9:  # ping → pong
                 conn.sendall(bytes([0x8A, len(payload)]) + payload)
+                continue
+            if opcode == 0x2:  # binary frame = streamed mic PCM
+                ok = AUDIO.feed(payload)
+                if not ok:
+                    ws_send_text(conn, json.dumps(
+                        {'ok': False, 'cmd': 'audio', 'error': 'not streaming or bad frame'}))
                 continue
             if opcode != 0x1:  # not text
                 ws_send_text(conn, json.dumps(

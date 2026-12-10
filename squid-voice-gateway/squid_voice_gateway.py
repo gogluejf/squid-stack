@@ -263,7 +263,15 @@ class AudioIn:
             pcm = b''.join(self._pcm)
             self._pcm = []
         if not pcm:
-            return {'ok': True, 'detail': 'no audio received; nothing dropped'}
+            return {'ok': True, 'captured': False,
+                    'detail': 'no audio received; nothing dropped'}
+        # Minimum capture length: 48kHz mono s16le = 96000 bytes/second.
+        # Anything under 1 second is a mistap/fragment — discard it.
+        MIN_PCM_BYTES = AUDIO_RATE * AUDIO_CHANNELS * 2
+        if len(pcm) < MIN_PCM_BYTES:
+            return {'ok': True, 'captured': False,
+                    'detail': f'too short ({len(pcm)} bytes < {MIN_PCM_BYTES}); '
+                              'nothing dropped'}
         try:
             SPONGE_INBOX.mkdir(parents=True, exist_ok=True)
             name = f'stream-{uuidlib.uuid4().hex[:12]}'
@@ -278,7 +286,8 @@ class AudioIn:
             part.rename(final)
         except OSError as exc:
             return {'ok': False, 'error': f'inbox write failed: {exc}'}
-        return {'ok': True, 'detail': f'wav dropped for sponge: {final.name}'}
+        return {'ok': True, 'captured': True,
+                'detail': f'wav dropped for sponge: {final.name}'}
 
     def snapshot(self):
         with self._lock:

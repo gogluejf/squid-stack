@@ -250,10 +250,12 @@ class AudioIn:
             self._pcm.append(pcm)
             return True
 
-    def finish(self):
+    def finish(self, attachments=None):
         """Write the accumulated WAV into sponge's inbox. Returns the reply
         dict. Atomic: write *.part then rename, so sponge only ever sees
-        complete files."""
+        complete files. `attachments` (optional) lists the server ids of
+        files uploaded for THIS capture — written as a .attachments
+        sidecar so sponge attaches only those, never sweeps the inbox."""
         with self._lock:
             if not self.active:
                 return {'ok': False, 'error': 'not streaming'}
@@ -268,6 +270,11 @@ class AudioIn:
             part = SPONGE_INBOX / f'{name}.part'
             final = SPONGE_INBOX / f'{name}.wav'
             part.write_bytes(wav_bytes(pcm))
+            # Publish metadata before the WAV becomes visible to sponge.
+            sidecar = SPONGE_INBOX / f'{name}.attachments'
+            sidecar_part = sidecar.with_suffix('.attachments.part')
+            sidecar_part.write_text('\n'.join(attachments or []))
+            sidecar_part.rename(sidecar)
             part.rename(final)
         except OSError as exc:
             return {'ok': False, 'error': f'inbox write failed: {exc}'}
@@ -446,7 +453,10 @@ def ws_handle_control(conn, cmd_obj):
         return {'ok': ok, 'cmd': 'stream_start', 'detail': detail,
                 **({'error': detail} if not ok else {})}
     if cmd == 'stream_stop':
-        reply = AUDIO.finish()
+        atts = cmd_obj.get('attachments')
+        if not isinstance(atts, list):
+            atts = None
+        reply = AUDIO.finish(attachments=atts)
         reply['cmd'] = 'stream_stop'
         return reply
     if cmd == 'stream_status':

@@ -286,38 +286,43 @@ class DeliveryController:
         return rc, stdout, stderr
 
     CONSUMED = HOME / '.local/state/squid-sponge/consumed'
-    UPLOAD_WAIT_S = 5.0   # bounded wait for pane uploads to land
-    UPLOAD_POLL_MS = 200
 
-    def _pending_uploads(self):
-        """Return sorted list of upload-* files currently in the inbox."""
+    def _sidecar_ids(self, wav_path):
+        """Read the .attachments sidecar the gateway wrote next to this
+        WAV: one server id per line. None when no sidecar exists — the
+        caller then attaches nothing (no sweep fallback, by design)."""
+        sidecar = wav_path.with_suffix('.attachments')
         try:
-            return sorted(f for f in INBOX.glob('upload-*') if f.is_file())
+            ids = [line.strip() for line in sidecar.read_text().splitlines()
+                   if line.strip()]
+            return ids or None
         except OSError:
-            return []
+            return None
 
-    def _attach_uploads(self, text):
-        """Wait (bounded) for pane uploads to settle, then append @file:
-        refs for every upload-* in the inbox and move them to consumed/
-        so they are never attached twice. Never blocks delivery: if the
-        wait window expires, whatever has landed is attached."""
+    def _attach_uploads(self, text, wav_path=None):
+        """Append @file: refs for the files uploaded for THIS capture.
+
+        STRICT: only the ids listed in this WAV's .attachments sidecar are
+        attached. No sidecar (or empty one) → nothing attached, period.
+        There is deliberately NO inbox sweep fallback: a capture without a
+        sidecar must never grab files from another session or device."""
         self.CONSUMED.mkdir(parents=True, exist_ok=True)
-        deadline = time.time() + self.UPLOAD_WAIT_S
-        # Only wait while uploads are actively appearing — a quick exit when
-        # the inbox is already stable avoids adding latency to every capture.
-        while time.time() < deadline:
-            uploads = self._pending_uploads()
-            if not uploads:
-                break
-            time.sleep(self.UPLOAD_POLL_MS / 1000)
-            if self._pending_uploads() == uploads:
-                break  # stable — nothing new landing
-        uploads = self._pending_uploads()
-        if not uploads:
+        ids = self._sidecar_ids(wav_path) if wav_path else None
+        if not ids:
+            self.log('No attachment sidecar for this capture; attaching nothing')
             return text
-        # Move to consumed/ FIRST, then reference the consumed path — the
-        # ref must point where the file actually lives when squid-os resolves
-        # it, not the inbox path it has already left.
+        targets = []
+        for uid in ids:
+            targets.extend(sorted(INBOX.glob(f'upload-{uid}.*')))
+        if not targets:
+            self.log(f'Sidecar listed {len(ids)} id(s) but none found in inbox; attaching nothing')
+            return text
+        return self._consume_and_ref(text, targets)
+
+    def _consume_and_ref(self, text, uploads):
+        """Move files to consumed/ FIRST, then reference the consumed path —
+        the ref must point where the file actually lives when squid-os
+        resolves it, not the inbox path it has already left."""
         consumed_paths = []
         for u in uploads:
             try:
@@ -330,8 +335,7 @@ class DeliveryController:
         refs = ' '.join(f'@file:{p}' for p in consumed_paths)
         self.log(f'Attached {len(consumed_paths)} upload(s) to transcript')
         # ONE line only: `squid-os input send` reads a single line from
-        # stdin — a newline would truncate the refs off the message. The
-        # "Attachments:" label keeps it human-readable without newlines.
+        # stdin — a newline would truncate the refs off the message.
         return f'{text.rstrip()} ; Attachments: {refs}'
 
     def finish_from_file(self, path, runtime_dir=None):
@@ -368,7 +372,7 @@ class DeliveryController:
         # Attach any pending uploads from the pane: wait (bounded) for
         # upload-* files to finish landing in the inbox, then append
         # @file: refs so Squid-OS ingests them with this transcript.
-        text = self._attach_uploads(text)
+        text = self._attach_uploads(text, path)
         # Same mode authority as the chord path: never deliver if the mode
         # changed while the audio was in flight.
         if not self.mode_check():
@@ -810,6 +814,9 @@ class Sponge:
             try:
                 if stuck.stat().st_mtime > cutoff:
                     continue  # in flight; leave it alone
+                sidecar = stuck.with_suffix('.attachments')
+                if sidecar.exists():
+                    sidecar.rename(INBOX / sidecar.name)
                 stuck.rename(INBOX / stuck.name)
                 self.delivery.log(f'Recovered stuck capture: {stuck.name}')
             except OSError:
@@ -817,6 +824,10 @@ class Sponge:
         for wav in sorted(INBOX.glob('*.wav')):
             try:
                 wav.rename(INBOX_PROCESSING / wav.name)
+                # The worker reads metadata beside the processing WAV.
+                sidecar = wav.with_suffix('.attachments')
+                if sidecar.exists():
+                    sidecar.rename(INBOX_PROCESSING / sidecar.name)
             except OSError:
                 continue  # lost the race; another tick has it
             threading.Thread(target=self._process_inbox_wav,
@@ -833,6 +844,10 @@ class Sponge:
         finally:
             try:
                 path.unlink()
+            except OSError:
+                pass
+            try:
+                path.with_suffix('.attachments').unlink(missing_ok=True)
             except OSError:
                 pass
 

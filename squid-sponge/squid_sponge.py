@@ -285,6 +285,55 @@ class DeliveryController:
                 time.sleep(1.5)
         return rc, stdout, stderr
 
+    CONSUMED = HOME / '.local/state/squid-sponge/consumed'
+    UPLOAD_WAIT_S = 5.0   # bounded wait for pane uploads to land
+    UPLOAD_POLL_MS = 200
+
+    def _pending_uploads(self):
+        """Return sorted list of upload-* files currently in the inbox."""
+        try:
+            return sorted(f for f in INBOX.glob('upload-*') if f.is_file())
+        except OSError:
+            return []
+
+    def _attach_uploads(self, text):
+        """Wait (bounded) for pane uploads to settle, then append @file:
+        refs for every upload-* in the inbox and move them to consumed/
+        so they are never attached twice. Never blocks delivery: if the
+        wait window expires, whatever has landed is attached."""
+        self.CONSUMED.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + self.UPLOAD_WAIT_S
+        # Only wait while uploads are actively appearing — a quick exit when
+        # the inbox is already stable avoids adding latency to every capture.
+        while time.time() < deadline:
+            uploads = self._pending_uploads()
+            if not uploads:
+                break
+            time.sleep(self.UPLOAD_POLL_MS / 1000)
+            if self._pending_uploads() == uploads:
+                break  # stable — nothing new landing
+        uploads = self._pending_uploads()
+        if not uploads:
+            return text
+        # Move to consumed/ FIRST, then reference the consumed path — the
+        # ref must point where the file actually lives when squid-os resolves
+        # it, not the inbox path it has already left.
+        consumed_paths = []
+        for u in uploads:
+            try:
+                dest = self.CONSUMED / u.name
+                u.rename(dest)
+                consumed_paths.append(dest)
+            except OSError:
+                self.log(f'Could not move upload to consumed: {u.name}')
+                consumed_paths.append(u)  # fall back to inbox path
+        refs = ' '.join(f'@file:{p}' for p in consumed_paths)
+        self.log(f'Attached {len(consumed_paths)} upload(s) to transcript')
+        # ONE line only: `squid-os input send` reads a single line from
+        # stdin — a newline would truncate the refs off the message. The
+        # "Attachments:" label keeps it human-readable without newlines.
+        return f'{text.rstrip()} ; Attachments: {refs}'
+
     def finish_from_file(self, path, runtime_dir=None):
         """File trigger: transcribe a dropped WAV, then deliver through the
         exact same tail as finish_capture (mode check → deliver → outbox).
@@ -316,6 +365,10 @@ class DeliveryController:
         if not text.strip():
             self.log('Empty transcript; closing')
             return 'idle'
+        # Attach any pending uploads from the pane: wait (bounded) for
+        # upload-* files to finish landing in the inbox, then append
+        # @file: refs so Squid-OS ingests them with this transcript.
+        text = self._attach_uploads(text)
         # Same mode authority as the chord path: never deliver if the mode
         # changed while the audio was in flight.
         if not self.mode_check():

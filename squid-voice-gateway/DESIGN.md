@@ -2,7 +2,7 @@
 
 Status: designed, not implemented. 2026-11-21.
 Location: squid-stack repository; new service folder `squid-voice-gateway/`, new shared lib `voice-core/`.
-Relationship to `squid-companion/DESIGN.md` (2026-11-17): **supersedes its transport layer.** The companion's capture-coordinator rules (ownership, leases, idempotency, security) are folded in as this gateway's protocol spec. Watch/phone/laptop become just clients of one gateway. No separate bridge project.
+Provenance: the capture-coordinator rules (ownership, leases, idempotency, security) come from the earlier companion design (2026-11-17, since removed). Watch/phone/laptop become just clients of one gateway. No separate bridge project.
 
 ## Goal
 
@@ -30,7 +30,7 @@ squid-stack/
 ├── voice-core/                  ← NEW shared library (pip-installable, no squid- prefix)
 │   ├── hex_capture.py           ← hex dictation start/stop --print, transcript handling
 │   ├── delivery.py              ← from squid_client.py: gateway delivery, outbox, retry rules
-│   ├── coordinator.py           ← capture ownership state machine (from companion design)
+│   ├── coordinator.py           ← capture ownership state machine
 │   └── config.py                ← mode files, hot-reload pattern
 │
 ├── squid-sponge/                ← desktop skin (exists, refactored to import voice-core)
@@ -103,7 +103,7 @@ client ────────────────────────�
 
 The socket being open IS the "remote is listening" registration. App killed → disconnect → tee stops, lease expires.
 
-### Capture ownership (folded in from companion design)
+### Capture ownership
 
 - Coordinator state machine in voice-core: `idle → starting → recording → stopping → transcribing → submitting → accepted/error`; cancel explicit. Serialized transitions.
 - **One recording at a time per Hex instance.** Second controller gets `busy`. Hex's own recording lock is the backstop — sponge hotkey and phone triggering simultaneously serialize correctly by construction.
@@ -123,7 +123,7 @@ From sponge's `squid_client.py`, verbatim semantics: application receipt proves 
 
 ```json
 {
-  "android-companion": { "token": "<64-char>", "routes": ["remote"], "created": "2026-11-21" },
+  "phone": { "token": "<64-char>", "routes": ["remote"], "created": "2026-11-21" },
   "laptop-sponge":     { "token": "...",      "routes": ["speaker"] }
 }
 ```
@@ -133,12 +133,12 @@ From sponge's `squid_client.py`, verbatim semantics: application receipt proves 
 - **Later, if wanted**: Tailscale node identity (source IP → device allowlist) augments/replaces tokens. Zero extra infra.
 - **Never needed**: public endpoints, TLS termination ceremony beyond Tailscale, OAuth.
 
-## Android companion (client, not a project)
+## Android client (squid-panel, not a project)
 
-The companion becomes a thin client of the gateway — no separate bridge, no duplicate coordinator:
+squid-panel becomes a thin client of the gateway — no separate bridge, no duplicate coordinator:
 
 - Phone app (Kotlin): mic capture (AudioRecord) → Opus/PCM over WSS to `gateway@tailnet-ip`; playback of teed TTS on the same socket; push-to-talk or silence-detected chunks.
-- Watch (optional, later): hold-to-talk button that sends `start`/`stop` through the phone relay (Wear Data Layer) — the watch is a remote control, not an audio path. Companion doc's presentation-session rules (foreground service, haptics, lease UX) apply to the app, unchanged.
+- Watch (optional, later): hold-to-talk button that sends `start`/`stop` through the phone relay (Wear Data Layer) — the watch is a remote control, not an audio path. Presentation-session rules (foreground service, haptics, lease UX) apply to the app, unchanged.
 - Latency targets (measure, don't promise): start ACK p95 ≤ 500 ms, stop-control ACK p95 ≤ 500 ms warm; transcription measured separately (model-dependent).
 
 ## Failure behavior
@@ -170,7 +170,7 @@ voice-core/
 
 - `install.sh` reports missing prerequisites (hex, PipeWire, Tailscale, squid-tts health) and never silently sudo-installs or exposes ports.
 - voice-core installs locally (`pip install ../voice-core` or uv workspace). Sponge's systemd unit gains the dependency; behavior unchanged.
-- Tests: fake-hex-CLI harness covers coordinator states, idempotency, lease expiry, outbox semantics BEFORE any real-device work. Real-device pass (phone over Tailscale, screen off) is the final gate, per companion doc.
+- Tests: fake-hex-CLI harness covers coordinator states, idempotency, lease expiry, outbox semantics BEFORE any real-device work. Real-device pass (phone over Tailscale, screen off) is the final gate.
 
 ## Implementation sequence / stop gates
 
@@ -178,6 +178,6 @@ voice-core/
 2. **Gateway skeleton** — WS listener, token auth, control channel, coordinator wired to fake Hex. Gate: two fake clients, one wins the lock, the other gets `busy`; idempotency holds.
 3. **Virtual-mic path** — PipeWire link + Hex pointed at virtual source; real audio in, real transcript out, delivered to Squid-OS. Gate: speak into a test client → receipt in Squid-OS; sponge still works in parallel.
 4. **TTS routing** — tee to remote, routes setting + per-client policy, guard rails. Gate: `both`/`remote`/`speaker` all verified; dropped remote doesn't kill local.
-5. **Android client spike** — phone app over Tailscale, screen-off relay, latency measurement. Gate: repeated real-device testing passes (companion doc matrix).
+5. **Android client spike** — phone app over Tailscale, screen-off relay, latency measurement. Gate: repeated real-device testing passes (device matrix).
 
 Commits: none without explicit user instruction, per standing rule.

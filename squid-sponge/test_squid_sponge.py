@@ -13,7 +13,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import squid_sponge  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'voice-core'))
+import squid_sponge  # noqa: E402  (skin; imports voice_core)
+from voice_core import Delivery, Coordinator, HexCapture, NO_SPEECH_EXIT  # noqa: E402
+from voice_core import LEGACY_STATUSES, append_outbox, update_outbox  # noqa: E402
 
 
 class FakeClient:
@@ -124,23 +127,12 @@ class ControllerHarness(unittest.TestCase):
         self.logs = []
         self.mode_is_squid = True
         self.stop_result = (0, 'transcript text\n', '')
-        self.voice_stop_calls = []
-        self.voice_stop_error = None
-        self.controller = squid_sponge.DeliveryController(
-            stop_hex=lambda: self.stop_result,
+        self.controller = Delivery(
             client=self.client,
             outbox_path=self.outbox,
-            mode_check=lambda: self.mode_is_squid,
             on_state=self.states.append,
             on_close=lambda: setattr(self, 'closed', self.closed + 1),
-            log=self.logs.append,
-            voice_stop=self._fake_voice_stop)
-
-    def _fake_voice_stop(self):
-        """Record the key-down barge-in call; raise if error is armed."""
-        self.voice_stop_calls.append(1)
-        if self.voice_stop_error is not None:
-            raise self.voice_stop_error
+            log=self.logs.append)
 
     def entry_by_status(self, *statuses):
         matches = [e for e in read_outbox(self.outbox)
@@ -368,11 +360,9 @@ class PartialClientSeamTests(ControllerHarness):
         # no launch seams) and rebuild the controller around it.
         self.client = self.LegacyClient()
         self.client.instances = []  # zero live instances -> launch path
-        self.controller = squid_sponge.DeliveryController(
-            stop_hex=lambda: self.stop_result,
+        self.controller = Delivery(
             client=self.client,
             outbox_path=self.outbox,
-            mode_check=lambda: self.mode_is_squid,
             on_state=self.states.append,
             on_close=lambda: setattr(self, 'closed', self.closed + 1),
             log=self.logs.append)
@@ -401,37 +391,56 @@ class PartialClientSeamTests(ControllerHarness):
 
 
 class FinishCaptureTests(ControllerHarness):
+    """Coordinator.stop() against a fake Hex runner (voice-core lifecycle)."""
+
+    def _core(self):
+        stop_rc = self.stop_result[0]
+        def runner(args, **kw):
+            if tuple(args) == ('hex', 'dictation', 'start'):
+                return _R(0, '', '')
+            return _R(stop_rc, self.stop_result[1], self.stop_result[2])
+        return Coordinator(hex_capture=HexCapture(runner=runner),
+                           delivery=self.controller,
+                           mode_check=lambda: self.mode_is_squid,
+                           log=self.logs.append)
+
     def test_no_speech_exit_4_no_outbox_entry(self):
-        self.stop_result = (squid_sponge.DeliveryController.NO_SPEECH_EXIT, '', 'no speech detected')
-        label = self.controller.finish_capture()
-        self.assertEqual(label, 'idle')
+        self.stop_result = (NO_SPEECH_EXIT, '', 'no speech detected')
+        core = self._core(); core.start()
+        result = core.stop()
+        self.assertEqual(result.label, 'idle')
         self.assertEqual(read_outbox(self.outbox), [])
         self.assertEqual(self.client.sends, [])
-        self.assertEqual(self.closed, 1)
 
     def test_stop_failure_no_delivery(self):
         self.stop_result = (1, '', 'pulse error')
-        label = self.controller.finish_capture()
-        self.assertEqual(label, 'failed')
+        core = self._core(); core.start()
+        result = core.stop()
+        self.assertEqual(result.label, 'failed')
         self.assertEqual(read_outbox(self.outbox), [])
         self.assertEqual(self.client.sends, [])
-        self.assertIn('Failed: stop error', self.states)
 
     def test_mode_change_during_capture_not_delivered(self):
         self.mode_is_squid = False
         self.stop_result = (0, 'recorded while switching\n', '')
-        label = self.controller.finish_capture()
-        self.assertEqual(label, 'failed')
+        core = self._core(); core.start()
+        result = core.stop()
+        self.assertEqual(result.label, 'failed')
         entry = self.entry_by_status('mode-changed')
         self.assertEqual(entry['text'], 'recorded while switching')
-        self.assertEqual(self.client.sends, [])  # nothing sent
-        self.assertIn('Failed: mode changed', self.states)
+        self.assertEqual(self.client.sends, [])
 
     def test_normal_capture_delivers(self):
         self.stop_result = (0, 'a normal sentence\n', '')
-        label = self.controller.finish_capture()
-        self.assertEqual(label, 'Queued')
+        core = self._core(); core.start()
+        result = core.stop()
+        self.assertEqual(result.label, 'Queued')
         self.assertEqual(self.entry_by_status('queued')['text'], 'a normal sentence')
+
+
+class _R:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
 
 
 class LegacyOutboxTests(unittest.TestCase):
@@ -450,10 +459,10 @@ class LegacyOutboxTests(unittest.TestCase):
 
     def test_legacy_statuses_recognized(self):
         for entry in read_outbox(self.outbox):
-            self.assertIn(entry['status'], squid_sponge.LEGACY_STATUSES)
+            self.assertIn(entry['status'], LEGACY_STATUSES)
 
     def test_update_does_not_touch_or_delete_legacy_entries(self):
-        updated = squid_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
+        updated = update_outbox('new-req-id', 'queued', '', self.outbox)
         self.assertFalse(updated)  # no matching new entry yet
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 2)
@@ -462,9 +471,9 @@ class LegacyOutboxTests(unittest.TestCase):
         self.assertNotIn('new-req-id', json.dumps(entries))
 
     def test_new_entry_update_preserves_legacy_lines(self):
-        squid_sponge.append_outbox({'timestamp': 1.0, 'request_id': 'new-req-id',
+        append_outbox({'timestamp': 1.0, 'request_id': 'new-req-id',
                                   'text': 'fresh', 'status': 'sending'}, self.outbox)
-        squid_sponge.update_outbox('new-req-id', 'queued', '', self.outbox)
+        update_outbox('new-req-id', 'queued', '', self.outbox)
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 3)
         by_id = {e.get('request_id'): e for e in entries if e.get('request_id')}
@@ -476,42 +485,14 @@ class LegacyOutboxTests(unittest.TestCase):
     def test_controller_never_replays_legacy(self):
         """A fresh capture appends its own entry; legacy lines stay as-is."""
         client = FakeClient()
-        controller = squid_sponge.DeliveryController(
-            stop_hex=lambda: (0, 'brand new\n', ''),
-            client=client, outbox_path=self.outbox,
-            mode_check=lambda: True)
+        controller = Delivery(
+            client=client, outbox_path=self.outbox)
         controller.deliver('brand new')
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 3)
         self.assertEqual(client.sends[0]['text'], 'brand new')
         self.assertEqual([e['status'] for e in entries[:2]],
                          ['pending-squid-delivery', 'x-events-sent'])
-
-
-class VoiceStopTests(ControllerHarness):
-    """Voice barge-in (voice-mode 2.4): key-down silences the TUI's speech
-    group before any user audio is captured; failures never block capture."""
-
-    def test_silence_voice_invokes_stop(self):
-        self.controller.silence_voice()
-        self.assertEqual(len(self.voice_stop_calls), 1)
-
-    def test_silence_voice_failure_is_logged_and_swallowed(self):
-        """No voice playing / no TUI / CLI error must never raise — capture
-        proceeds and the failure is only logged (no error spam)."""
-        self.voice_stop_error = RuntimeError('exit 1: no running TUI found')
-        self.controller.silence_voice()  # must not raise
-        self.assertEqual(len(self.voice_stop_calls), 1)
-        failures = [line for line in self.logs if 'Voice stop failed' in line]
-        self.assertEqual(len(failures), 1)
-        self.assertIn('no running TUI found', failures[0])
-
-    def test_silence_voice_success_logs_nothing(self):
-        """The happy path (voice cancelled or nothing playing, exit 0) must
-        be silent — no log lines at all."""
-        self.controller.silence_voice()
-        self.assertEqual(len(self.voice_stop_calls), 1)
-        self.assertEqual(self.logs, [])
 
 
 if __name__ == '__main__':

@@ -1,10 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ─── Hex + OpenCode + Ollama stack installer ───────────────────────────────
-# Installs: Ollama, Qwen3 1.7B model, OpenCode (V2), Hex
-# Configures: OpenCode to use local Ollama, starts services
+# ─── squid-stack installer ──────────────────────────────────────────────────
+# Installs: Hex (+ Parakeet models) on every profile; on --desktop also the
+# GUI skins (squid-sponge, squid-tray, hex-enter); on --server the voice
+# gateway (headless, no display). Ollama + OpenCode (the Hex transcript
+# "correction" / cleanup pass) are opt-in via --with-correction.
 # You still need to: set your Hex vocabulary + shortcut after this runs.
+#
+# Usage:
+#   bash squid-stack.sh [--server|--desktop] [--with-correction|--no-correction]
+#                       [--with-tts|--no-tts]
+#
+# Defaults: --server --no-correction --no-tts
+#   server : hex + voice-gateway (+ optional squid-tts). No sponge/tray/hex-enter.
+#   desktop: server set + sponge/tray/hex-enter (needs a graphical session).
+# Correction (--with-correction): Ollama + qwen3:1.7b + OpenCode serve.
+#   Hex shells out to the local OpenCode/Ollama stack to clean transcripts.
+#   Off by default — raw STT (hex transcribe / dictation --print) needs none.
+# TTS (--with-tts): squid-tts server on 127.0.0.1:8811 (Supertonic 3 by default).
+
+MODE="server"
+WITH_CORRECTION=0
+WITH_TTS=0
+
+usage() {
+    sed -n '/^# ─── squid-stack installer/,/^TTS (--with-tts)/p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --server)          MODE="server" ;;
+        --desktop)         MODE="desktop" ;;
+        --with-correction) WITH_CORRECTION=1 ;;
+        --no-correction)   WITH_CORRECTION=0 ;;
+        --with-tts)        WITH_TTS=1 ;;
+        --no-tts)          WITH_TTS=0 ;;
+        -h|--help)         usage ;;
+        *) echo "unknown argument: $1" >&2; usage ;;
+    esac
+    shift
+done
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -18,11 +55,15 @@ fail()  { echo -e "${RED}✗${NC} $*" >&2; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "═══════════════════════════════════════════"
-echo "  Hex + OpenCode + Ollama — one-shot setup"
+echo "  squid-stack — $MODE profile"
+echo "  correction (Ollama/OpenCode): $([ $WITH_CORRECTION = 1 ] && echo ON || echo off)"
+echo "  squid-tts: $([ $WITH_TTS = 1 ] && echo ON || echo off)"
 echo "═══════════════════════════════════════════"
 echo
 
-# ─── 1. Ollama ──────────────────────────────────────────────────────────────
+# ─── Correction stack (Ollama + OpenCode): opt-in only ──────────────────────
+if [ $WITH_CORRECTION = 1 ]; then
+
 if command -v ollama &>/dev/null; then
     info "Ollama already installed ($(ollama --version 2>/dev/null | head -1))"
 else
@@ -152,6 +193,11 @@ else
     fi
 fi
 
+else
+    info "Skipping Ollama + OpenCode (correction pass) — raw STT only."
+    info "Re-run with --with-correction to add the transcript cleanup pass."
+fi
+
 # ─── 5. Hex ─────────────────────────────────────────────────────────────────
 if command -v hex &>/dev/null || [[ -f "$HOME/.local/bin/hex" ]]; then
     info "Hex already installed"
@@ -171,34 +217,54 @@ echo "→ Downloading Hex speech models (Parakeet v3 + Unified English)..."
 ~/.local/bin/hex model install parakeet_unified_en 2>/dev/null || \
     warn "parakeet_unified_en download failed — do it in Hex's model picker"
 
-# ─── 5b. Voice stack: hex-enter + squid-sponge + squid-tray icon ────────────
-# Each has its own install.sh (also runnable standalone).
-if [ -f "$SCRIPT_DIR/hex-enter/install.sh" ]; then
-    bash "$SCRIPT_DIR/hex-enter/install.sh" || \
-        warn "hex-enter install failed — run manually: $SCRIPT_DIR/hex-enter/install.sh"
-else
-    warn "hex-enter/install.sh not found — skipping"
+# Hex defaults to GPU (Vulkan) when present. The GPU is reserved for the LLM
+# here, so pin Hex to the CPU. Safe to re-run (idempotent setting).
+if command -v ~/.local/bin/hex >/dev/null 2>&1 || [ -x "$HOME/.local/bin/hex" ]; then
+    "$HOME/.local/bin/hex" settings set transcription_device cpu 2>/dev/null && \
+        info "Hex pinned to CPU (transcription_device=cpu; GPU stays free for the LLM)" || \
+        warn "Could not set Hex transcription_device=cpu — set it: hex settings set transcription_device cpu"
 fi
 
-if [ -f "$SCRIPT_DIR/squid-sponge/install.sh" ]; then
-    bash "$SCRIPT_DIR/squid-sponge/install.sh" || \
-        warn "squid-sponge install failed — run manually: $SCRIPT_DIR/squid-sponge/install.sh"
+# ─── 5b. Desktop skins: hex-enter + squid-sponge + squid-tray icon ───────────
+# Desktop-only: they need X11/GTK. --server skips all three.
+if [ "$MODE" = "desktop" ]; then
+    if [ -f "$SCRIPT_DIR/hex-enter/install.sh" ]; then
+        bash "$SCRIPT_DIR/hex-enter/install.sh" || \
+            warn "hex-enter install failed — run manually: $SCRIPT_DIR/hex-enter/install.sh"
+    else
+        warn "hex-enter/install.sh not found — skipping"
+    fi
+
+    if [ -f "$SCRIPT_DIR/squid-sponge/install.sh" ]; then
+        bash "$SCRIPT_DIR/squid-sponge/install.sh" || \
+            warn "squid-sponge install failed — run manually: $SCRIPT_DIR/squid-sponge/install.sh"
+    else
+        warn "squid-sponge/install.sh not found — skipping"
+    fi
+
+    if [ -f "$SCRIPT_DIR/squid-tray/install.sh" ]; then
+        bash "$SCRIPT_DIR/squid-tray/install.sh" || \
+            warn "squid-tray install failed — run manually: $SCRIPT_DIR/squid-tray/install.sh"
+    else
+        warn "squid-tray/install.sh not found — skipping"
+    fi
 else
-    warn "squid-sponge/install.sh not found — skipping"
+    info "Server profile: skipping hex-enter, squid-sponge, squid-tray (GUI skins)."
 fi
 
-if [ -f "$SCRIPT_DIR/squid-tray/install.sh" ]; then
-    bash "$SCRIPT_DIR/squid-tray/install.sh" || \
-        warn "squid-tray install failed — run manually: $SCRIPT_DIR/squid-tray/install.sh"
+# ─── 5b2. Voice gateway (all profiles; headless, no display) ────────────────
+if [ -f "$SCRIPT_DIR/squid-voice-gateway/install.sh" ]; then
+    bash "$SCRIPT_DIR/squid-voice-gateway/install.sh" || \
+        warn "squid-voice-gateway install failed — run manually: $SCRIPT_DIR/squid-voice-gateway/install.sh"
 else
-    warn "squid-tray/install.sh not found — skipping"
+    warn "squid-voice-gateway/install.sh not found — skipping"
 fi
 
 # ─── 5c. squid-tts local TTS server (Pocket TTS, EN+FR) ─────────────────────
-# Delegated to its own setup script (also runnable standalone). First run
-# downloads model weights (~700 MB) — the script reports progress and never
-# blocks the rest of the stack on failure.
-if [ -f "$SCRIPT_DIR/squid-tts/install.sh" ]; then
+# Opt-in only (--with-tts). Delegated to its own setup script (also runnable
+# standalone). First run downloads model weights (~700 MB) — the script
+# reports progress and never blocks the rest of the stack on failure.
+if [ $WITH_TTS = 1 ] && [ -f "$SCRIPT_DIR/squid-tts/install.sh" ]; then
     bash "$SCRIPT_DIR/squid-tts/install.sh" || \
         warn "squid-tts install failed — run manually: $SCRIPT_DIR/squid-tts/install.sh"
 else
@@ -252,7 +318,7 @@ cat <<'STEPS'
 
 4. Test dictation:
    Hold your shortcut, speak a sentence, release.
-   Text should appear in ~3-5 seconds (ASR + LLM correction).
+   Text should appear in ~3-5 seconds (ASR; + LLM correction if --with-correction was used).
 
 5. If you want raw transcription without LLM (faster):
    Bind a second shortcut in Output > "Dictate without processing"

@@ -1,6 +1,6 @@
 # EPIC: Squid Voice Gateway — headless remote voice box for Squid-OS
 Why: Today voice control of Squid-OS is desktop-only: sponge needs X11 hotkey + physical mic, and squid-tts output only plays locally. We want a server-side voice bridge: remote audio in via Hex (virtual PipeWire mic), transcripts delivered to Squid-OS through the existing gateway, TTS tee'd back to remote listeners, full remote control over one authenticated WebSocket — with zero duplicated pipeline code.
-Outcomes: One new systemd unit (squid-voice-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the companion design.
+Outcomes: One new systemd unit (squid-voice-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the earlier companion design.
 
 ## MILESTONE: 1 - Voice Core Library
 Pattern: Shared Kernel, Port & Adapter
@@ -46,7 +46,7 @@ Verification: cd voice-core && python -m pytest tests/test_hex_capture.py
 ### TASK: 1.3 - Capture coordinator state machine with leases and idempotency
 Type: feature
 What: Implement voice_core.coordinator: idle→starting→recording→stopping→transcribing→submitting→accepted/error, one capture at a time (busy to others), 5s lease renewed 1s on host monotonic time, command_id/capture_id idempotency with tombstones.
-Why: This is the companion design's ownership contract folded into the shared core — it is what lets sponge hotkey and remote clients coexist without double recordings or partial-speech submissions.
+Why: This is the earlier companion design's ownership contract folded into the shared core — it is what lets sponge hotkey and remote clients coexist without double recordings or partial-speech submissions.
 Files: + voice-core/voice_core/coordinator.py
 Files: + voice-core/tests/test_coordinator.py
 Snippet: # voice_core/coordinator.py\nclass Coordinator:\n    def submit(self, cmd: Command) -> Result: ...   # start/stop/cancel, idempotent\n    # states serialized; second controller gets busy\n    # lease expiry during recording → cancel + discard, never auto-submit\n    # stop/cancel before start → short-lived tombstone blocks late start\n    # mode left SQUID mid-capture → cancel owned capture, no submission\n@dataclass\nclass Command:\n    version: int; op: str; device_id: str\n    capture_id: str; command_id: str; sequence: int
@@ -99,7 +99,7 @@ What: Create squid_voice_gateway.py: single WebSocket server (tailnet/loopback b
 Why: Identity and exposure are the foundation — everything else multiplexes over this socket, and capability must be a function of the client from day one.
 Files: + squid-voice-gateway/squid_voice_gateway.py
 Files: + squid-voice-gateway/install.sh
-Snippet: # clients.json (hot-reloaded)\n# {"android-companion": {"token": "<64-char>", "routes": ["remote"]}}\nclass Gateway:\n    def on_connect(self, ws, token) -> ClientProfile: ...   # reject unknown/revoked\n    def allowed_route(self, client, route) -> bool: ...\n# CLI: squid-voice-gateway client add <name> / client revoke <name>\n# bind: tailscale interface or 127.0.0.1 + Tailscale Serve — never 0.0.0.0\n# allowlisted ops, size/deadline/rate limits, no shell exec, no prompt endpoint
+Snippet: # clients.json (hot-reloaded)\n# {"phone": {"token": "<64-char>", "routes": ["remote"]}}\nclass Gateway:\n    def on_connect(self, ws, token) -> ClientProfile: ...   # reject unknown/revoked\n    def allowed_route(self, client, route) -> bool: ...\n# CLI: squid-voice-gateway client add <name> / client revoke <name>\n# bind: tailscale interface or 127.0.0.1 + Tailscale Serve — never 0.0.0.0\n# allowlisted ops, size/deadline/rate limits, no shell exec, no prompt endpoint
 Acceptance: Unknown/revoked token → connection rejected, logged without the token value
 Acceptance: Revoke takes effect on the next hot-reload without restart
 Acceptance: install.sh reports missing prereqs (hex, pipewire, tailscale, squid-tts health) and never sudo-installs or opens ports
@@ -204,10 +204,10 @@ Acceptance: install.sh on a box missing Tailscale reports the gap and exits non-
 Acceptance: Unit list stays at four services total
 Verification: systemctl status squid-voice-gateway hex squid-tts squid-sponge
 
-## MILESTONE: 5 - Android Companion Client
+## MILESTONE: 5 - squid-panel Client (phone + watch)
 Pattern: Thin Client, Relay
 Objective: Build the Android phone app as a thin gateway client (mic in, TTS out, control over one WSS connection through Tailscale), with the watch as an optional later remote control.
-Success: Phone dictates into and hears from Squid-OS over Tailscale with screen off; measured start/stop ACK p95 ≤ 500 ms warm; companion doc's robustness matrix passes.
+Success: Phone dictates into and hears from Squid-OS over Tailscale with screen off; measured start/stop ACK p95 ≤ 500 ms warm; device matrix passes.
 Diagram: graph TD
   A[Pixel Watch — optional hold-to-talk] --> B[Wear Data Layer]
   B --> C[Phone app — Kotlin]
@@ -222,8 +222,8 @@ Diagram: graph TD
 ### TASK: 5.1 - Phone app vertical spike — one WSS client, screen-off relay
 Type: feature
 What: Build the minimal Kotlin phone app: AudioRecord → Opus/PCM over one WSS to the gateway tailnet IP, TTS playback from the same socket, push-to-talk control, explicit foreground presentation session with start/end.
-Why: This is the companion doc's gate-3 vertical spike, now aimed at the gateway instead of a bespoke bridge — proves the whole box works from a real device before any UI polish.
-Files: + squid-companion/android/phone/
+Why: This is the gate-3 vertical spike, now aimed at the gateway instead of a bespoke bridge — proves the whole box works from a real device before any UI polish.
+Files: + squid-panel/ (separate repo)
 Snippet: // PhoneClient (Kotlin skeleton)\n// connect: wss://gateway.tailnet-ip — bearer token (Keystore-protected)\n// up:   AudioRecord chunks while PTT held; cmd start on press, stop on release\n// down: TTS audio frames → AudioTrack; transcript/state events → status line\n// presentation session: user-visible foreground service, Stop action,\n//       NOT labeled microphone-recording; no silent always-running service\n// disconnect → server lease handles cancel; app never auto-resumes capture
 Acceptance: Press/release on phone produces transcript receipt in Squid-OS, phone screen off
 Acceptance: TTS response audible on phone speaker within measured latency budget
@@ -232,11 +232,11 @@ Verification: adb logcat + journalctl -u squid-voice-gateway during 30-gesture r
 
 ### TASK: 5.2 - Real-device robustness matrix and latency measurement
 Type: test
-What: Run the companion doc's robustness matrix against the gateway (screen off, LTE Tailscale, disconnects, rapid tap/release, two controllers, native Hex busy) and record start/stop ACK p95 over 30 gestures.
+What: Run the device robustness matrix against the gateway (screen off, LTE Tailscale, disconnects, rapid tap/release, two controllers, native Hex busy) and record start/stop ACK p95 over 30 gestures.
 Why: Targets are acceptance targets, not guarantees — this is the stop gate that decides whether the box is presentation-ready, and failures point at connection reuse/wake path, not UI optimism.
-Files: + squid-companion/android/tests/device-matrix.md
+Files: + squid-panel/docs/device-matrix.md
 Snippet: # matrix rows: phone screen off / watch BT vs Wi-Fi / phone LTE+Tailscale /\n#   transient disconnect / Tailscale disabled / app killed / laptop suspend /\n#   locked laptop / rapid tap-release / duplicate + out-of-order cmds /\n#   two controllers / native Hex busy\n# measure separately: press→start ACK, release→stop ACK, stop→queue receipt\n# target warm local-WiFi: start ACK p95 <= 500ms, stop ACK p95 <= 500ms\n# report direct vs relayed path + phone screen state; no transcript/token logs
 Acceptance: Every matrix row has a recorded outcome (pass or documented limitation)
 Acceptance: Latency numbers recorded per path, transcription measured separately
 Acceptance: Locked-laptop behavior declared and gated if not reliably detectable
-Verification: cat squid-companion/android/tests/device-matrix.md
+Verification: cat squid-panel/docs/device-matrix.md

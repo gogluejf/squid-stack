@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end integration tests: real DeliveryController + real squid_client
+"""End-to-end integration tests: real voice_core Coordinator/Delivery + real squid-os client
 against a fake `squid-os` CLI subprocess shim and real Unix sockets.
 
 Covers capture-to-queue happy path and error paths WITHOUT paid model calls,
@@ -23,8 +23,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'voice-core'))
 import squid_sponge  # noqa: E402
 import squid_client  # noqa: E402
+from voice_core import Delivery, HexCapture  # noqa: E402
 
 # Fake CLI: canned outcomes keyed by request id. Replies use protocol
 # statuses the controller's _finalize actually accepts ('accepted' for the
@@ -63,6 +65,11 @@ sys.exit(2)
 '''
 
 
+class _R:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
 class IntegrationHarness(unittest.TestCase):
     """Real squid_client pointed at a fake CLI binary + temp runtime dir."""
 
@@ -91,11 +98,9 @@ class IntegrationHarness(unittest.TestCase):
         self.closed = 0
         self.logs = []
         self.stop_result = (0, 'integration transcript\n', '')
-        self.controller = squid_sponge.DeliveryController(
-            stop_hex=lambda: self.stop_result,
+        self.controller = Delivery(
             client=squid_client,          # REAL client, fake CLI behind it
             outbox_path=self.outbox,
-            mode_check=lambda: True,
             on_state=self.states.append,
             on_close=lambda: setattr(self, 'closed', self.closed + 1),
             log=self.logs.append)
@@ -125,7 +130,20 @@ class IntegrationHarness(unittest.TestCase):
         return self.controller.deliver(text, runtime_dir=self.runtime, **kwargs)
 
     def finish_capture(self):
-        return self.controller.finish_capture(runtime_dir=self.runtime)
+        from voice_core import Coordinator
+
+        def runner(args, **kw):
+            if tuple(args) == ('hex', 'dictation', 'start'):
+                return _R(0, '', '')
+            return _R(self.stop_result[0], self.stop_result[1],
+                      self.stop_result[2])
+
+        core = Coordinator(hex_capture=HexCapture(runner=runner),
+                           delivery=self.controller,
+                           mode_check=lambda: True,
+                           log=self.logs.append)
+        core.start()
+        return core.stop(runtime_dir=self.runtime).label
 
 
 class CaptureToQueueTests(IntegrationHarness):
@@ -161,7 +179,7 @@ class CaptureToQueueTests(IntegrationHarness):
 
     def test_no_speech_exit_4_sends_nothing(self):
         self.live_socket('inst-a')
-        self.stop_result = (squid_sponge.DeliveryController.NO_SPEECH_EXIT, '',
+        self.stop_result = (4, '',
                             'no speech detected')
         label = self.finish_capture()
         self.assertEqual(label, 'idle')
@@ -184,7 +202,7 @@ class CaptureToQueueTests(IntegrationHarness):
         self.addCleanup(lambda: setattr(squid_client, 'send', real_send))
         label = self.deliver('flaky capture')
         self.assertEqual(label, 'Queued')  # receipt query confirmed it
-        self.assertEqual(len(seen_ids), squid_sponge.DeliveryController.MAX_ATTEMPTS)
+        self.assertEqual(len(seen_ids), Delivery.MAX_ATTEMPTS)
         self.assertEqual(len(set(seen_ids)), 1, 'every retry reuses one stable id')
         entry = self.read_outbox()[0]
         self.assertEqual(entry['status'], 'queued')

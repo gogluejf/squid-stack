@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
-"""squid-voice-gateway — minimal remote control for squid-sponge.
+"""squid-voice-gateway — remote voice control over voice-core.
 
 A tiny HTTP daemon (stdlib only) that lets a remote client (the deck
-companion, a phone, curl) start and stop sponge dictation:
+a remote client, a phone, curl) dictate into Squid-OS:
 
-    POST /start          → hex dictation start  (sponge begins capture)
+    POST /start          → hex dictation start (live mic)
     POST /stop           → hex dictation stop --print; transcript is
                            delivered to the live Squid-OS TUI via the
-                           squid-os input gateway (same pipeline sponge uses)
+                           squid-os input gateway (voice-core pipeline)
     GET  /status         → {"state": "idle"|"recording", ...}
 
 WS control channel ({"cmd":"start"|"stop"|"status"}) plus STREAMED audio:
 {"cmd":"stream_start"} begins a streamed capture (binary PCM frames are
-accumulated), {"cmd":"stream_stop"} writes the finished WAV into sponge's
-inbox. Sponge's watcher transcribes it (`hex transcribe`) and delivers through
-its existing pipeline. The gateway calls NO hex and NO squid_client for
-streamed audio — sponge owns transcription + delivery (DESIGN.md: no
-duplicated pipeline). No virtual sinks or chord presses: nothing
-audio-stack-specific, so this ports anywhere.
+accumulated), {"cmd":"stream_stop"} transcribes the finished WAV via
+voice-core (hex transcribe) and delivers through the same pipeline as
+/start — no sponge, no inbox, no xdotool. No virtual sinks or chord presses:
+nothing audio-stack-specific, so this ports anywhere.
 
 Design rules (see DESIGN.md):
   - Thin orchestrator: moves bytes, calls two engines (Hex STT, squid-os
     delivery). No DSP, no audio math.
-  - Reuses sponge's proven primitives: `hex dictation` CLI + squid_client
-    delivery. No duplicated pipeline logic.
+  - Reuses voice-core's single pipeline: `hex dictation` / `hex transcribe`
+    + squid-os delivery. No duplicated pipeline logic, no sponge needed.
   - One capture at a time; concurrent /start while recording is a no-op,
     /stop while idle is a clean no-op. Idempotent by construction.
   - Binds 127.0.0.1 only. Remote exposure is Tailscale's job, not this
@@ -54,62 +52,56 @@ STOP_TIMEOUT = 20        # ceiling for `hex dictation stop --print` (s)
 START_TIMEOUT = 15       # ceiling for `hex dictation start` (s)
 LOG_PREFIX = 'voice-gw'
 
-# squid_client lives next to the deployed sponge script.
-sys.path.insert(0, str(Path.home() / '.local' / 'bin'))
+# voice-core: the shared pipeline (Hex capture + Squid-OS delivery).
+# Resolution order: VOICE_CORE_PATH env, ~/.local/share/voice-core (installed
+# layout), sibling checkout voice-core/ next to this file. The gateway is a
+# skin: it owns transport only; transcription/delivery live in voice-core.
+_VC_CANDIDATES = [
+    os.environ.get('VOICE_CORE_PATH', ''),
+    str(Path.home() / '.local' / 'share' / 'voice-core'),
+    str(Path(__file__).resolve().parents[1] / 'voice-core'),
+]
+for _vc in _VC_CANDIDATES:
+    if _vc and Path(_vc).is_dir() and _vc not in sys.path:
+        sys.path.insert(0, _vc)
 try:
-    import squid_client
-except ImportError:
-    squid_client = None
+    from voice_core import Coordinator, CaptureError, Delivery, HexCapture
+except ImportError:  # pragma: no cover - voice-core not installed yet
+    Coordinator = CaptureError = Delivery = HexCapture = None
 
-# ── sponge hotkey triggering ─────────────────────────────────────────────────
-# The gateway drives SPONGE, not Hex directly: pressing the real hotkey chord
-# makes sponge do its full start sequence (avatar card, mute, hex start) and
-# releasing it triggers sponge's stop path. Same UX as a physical press.
-HOTKEY_FILE = Path.home() / '.config' / 'squid-sponge' / 'hotkey'
-DEFAULT_CHORD = ('Control_L', 'Shift_L', 'Super_L')
-
-
-def load_chord():
-    """Read the trigger chord exactly like sponge does (one line per slot,
-    '|' separates alternates; first alternate of each slot is used)."""
-    try:
-        lines = [l.strip() for l in HOTKEY_FILE.read_text().splitlines()
-                 if l.strip()]
-        return [l.split('|')[0] for l in lines] or list(DEFAULT_CHORD)
-    except OSError:
-        return list(DEFAULT_CHORD)
-
-
-def _xdotool(*args):
-    return subprocess.run(['xdotool'] + list(args),
-                          capture_output=True, text=True, timeout=5)
+# ── voice-core (single pipeline; no sponge, no xdotool) ─────────────────────
+# The gateway drives voice-core directly. /start -> Coordinator.start()
+# (hex dictation start on the default mic); /stop -> Coordinator.stop()
+# (hex dictation stop --print -> delivery). Streamed audio -> Coordinator
+# .transcribe_bytes() (hex transcribe --json -> delivery). Uploads are held
+# in the gateway's own store and passed to delivery as resolved paths.
+# Mode authority: a headless server has no tray/mode file, so remote delivery
+# is allowed by config (mode_check always True). The desktop sponge keeps
+# its SQUID-mode gate in its own skin.
+def _make_core():
+    if Coordinator is None:
+        raise RuntimeError('voice-core not importable — install voice-core '
+                           '(see squid-voice-gateway install)')
+    return Coordinator(hex_capture=HexCapture(), delivery=Delivery(),
+                       mode_check=lambda: True, log=lambda m: print(
+                           f'{LOG_PREFIX}: {m}', flush=True))
 
 
-def press_chord():
-    chord = load_chord()
-    for key in chord:
-        r = _xdotool('keydown', key)
-        if r.returncode != 0:
-            # release whatever we already pressed, then report
-            for k in chord:
-                _xdotool('keyup', k)
-            raise RuntimeError(f'xdotool keydown {key} failed: {r.stderr.strip()}')
-    print(f'{LOG_PREFIX}: chord pressed ({"+".join(chord)})', flush=True)
-
-
-def release_chord():
-    chord = load_chord()
-    for key in reversed(chord):
-        _xdotool('keyup', key)
-    print(f'{LOG_PREFIX}: chord released', flush=True)
+try:
+    CORE = _make_core()
+except Exception as _exc:  # gateway still starts; capture calls report it
+    CORE = None
+    _CORE_ERROR = str(_exc)
+else:
+    _CORE_ERROR = None
 
 
 # ── capture state ────────────────────────────────────────────────────────────
 class Capture:
-    """One-at-a-time capture state machine.
+    """One-at-a-time capture state, backed by voice-core.
 
-    idle → recording → idle. All transitions happen under the lock; the
-    blocking hex/CLI work happens OUTSIDE the lock so /status stays fast.
+    idle -> recording -> idle. Start/stop run synchronously through the
+    coordinator; the lock guards the flag, Hex/CLI work runs outside it.
     """
 
     def __init__(self):
@@ -117,53 +109,52 @@ class Capture:
         self.state = 'idle'          # idle | recording
         self.started_at = None
         self.last_transcript = None
-        self.last_delivery = None    # squid_client receipt or error string
+        self.last_delivery = None
         self.last_error = None
 
     def try_start(self):
+        if CORE is None:
+            with self._lock:
+                self.last_error = _CORE_ERROR or 'voice-core unavailable'
+            return False
         with self._lock:
             if self.state != 'idle':
                 return False
             self.state = 'starting'
         try:
-            press_chord()
+            CORE.start()
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self.state = 'idle'
                 self.last_error = str(exc)
             return False
-        # Sponge polls the keymap every ~33 ms; give it a moment to pick up
-        # the chord and begin its own start sequence (card, mute, hex start).
-        time.sleep(0.4)
         with self._lock:
             self.state = 'recording'
             self.started_at = time.time()
             self.last_error = None
         return True
 
-    def stop(self):
-        """Stop the capture, transcribe, deliver. Returns (ok, detail)."""
+    def stop(self, instance=None):
+        """Stop the capture, transcribe, deliver. Returns (ok, detail).
+
+        `instance` pins the target TUI (skips auto-discovery)."""
         with self._lock:
             if self.state != 'recording':
                 return True, 'not recording; nothing to stop'
             self.state = 'stopping'
         try:
-            release_chord()
+            result = CORE.stop(instance=instance)
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self.state = 'idle'
                 self.last_error = str(exc)
             return False, str(exc)
-        # Sponge owns the rest: its key-up poll stops hex, transcribes, and
-        # delivers the transcript to Squid-OS through its own pipeline. The
-        # gateway cannot observe sponge's internals, so success is defined as
-        # "chord released cleanly" — sponge always handles (and logs) the
-        # stop itself. Brief settle delay keeps /status from racing.
-        time.sleep(0.5)
         with self._lock:
             self.state = 'idle'
-            self.last_error = None
-        return True, 'stop handed to sponge pipeline'
+            self.last_transcript = result.transcript
+            self.last_delivery = result.label
+            self.last_error = result.error if not result.ok else None
+        return result.ok, result.label or result.error or 'done'
 
     def snapshot(self):
         with self._lock:
@@ -179,31 +170,17 @@ class Capture:
 CAPTURE = Capture()
 
 
-def _deliver(text):
-    """Deliver a transcript to the live Squid-OS TUI (sponge's pipeline)."""
-    if squid_client is None:
-        return 'delivery unavailable: squid_client not importable'
-    try:
-        request_id = str(uuidlib.uuid4())
-        receipt = squid_client.discover_and_send(
-            text, request_id=request_id, when='step')
-        return json.dumps(receipt) if isinstance(receipt, dict) else str(receipt)
-    except Exception as exc:  # noqa: BLE001 — delivery must never crash the gw
-        return f'delivery failed: {exc}'
-
-
-# ── Audio IN — streamed mic → WAV → sponge inbox ────────────────────────────
-# The pane streams mic PCM as binary WS frames. The gateway accumulates them
-# and, on stream_stop, writes a WAV into sponge's inbox (~/.local/state/
-# squid-sponge/inbox). Sponge's watcher transcribes it (`hex transcribe`) and
-# delivers through its existing pipeline. The gateway calls NO hex and NO
-# squid_client: sponge owns transcription + delivery (DESIGN.md: no duplicated
-# pipeline). No virtual sinks, no default-source games, no chord presses —
-# nothing audio-stack-specific, so this ports anywhere.
+# ── Audio IN — streamed mic → WAV → voice-core ────────────────────────────
+# The client streams mic PCM as binary WS frames. The gateway accumulates
+# them, builds a WAV in memory, and hands it to voice-core
+# (Coordinator.transcribe_bytes: hex transcribe --json -> delivery).
+# Uploads for THIS capture are resolved from the gateway's own upload store
+# and passed to delivery as paths — no inbox, no sidecars, no polling.
+# No virtual sinks or chord presses: nothing audio-stack-specific, so this
+# ports anywhere.
 AUDIO_RATE = 48000
 AUDIO_CHANNELS = 1
 AUDIO_MAX_FRAME = 48000 * 2 * 4  # 4 s of mono s16le
-SPONGE_INBOX = Path.home() / '.local/state/squid-sponge/inbox'
 
 
 def wav_bytes(pcm: bytes, rate=AUDIO_RATE, channels=AUDIO_CHANNELS):
@@ -215,9 +192,58 @@ def wav_bytes(pcm: bytes, rate=AUDIO_RATE, channels=AUDIO_CHANNELS):
             + b'data' + struct.pack('<I', len(pcm)) + pcm)
 
 
+UPLOAD_MAX_BYTES = 10 * 1024 * 1024  # 10 MB per file, mirrored client-side
+
+
+class UploadStore:
+    """Gateway-owned upload files, keyed by client-supplied id.
+
+    The client uploads files out of band (POST /uploads) and lists their ids
+    on stream_stop. Only ids listed for THIS capture are attached — never a
+    directory sweep — so one session can never grab another's files.
+    """
+
+    def __init__(self, root=None):
+        self.root = Path(root) if root else \
+            Path.home() / '.local' / 'state' / 'squid-voice-gateway' / 'uploads'
+        self._lock = threading.Lock()
+
+    def save(self, uid, filename, data: bytes):
+        """Store bytes under upload-<uid>.<ext>; returns the path."""
+        safe = Path(filename or 'file').name
+        ext = Path(safe).suffix or '.bin'
+        dest = self.root / f'upload-{uid}{ext}'
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        return dest
+
+    def resolve(self, ids):
+        """Return existing upload paths for the given ids (missing skipped)."""
+        found = []
+        for uid in ids or []:
+            matches = sorted(self.root.glob(f'upload-{uid}.*'))
+            found.extend(matches)
+        return found
+
+    def remove(self, uid):
+        """Delete every file for one uid; returns the count removed."""
+        with self._lock:
+            matches = sorted(self.root.glob(f'upload-{uid}.*')) if self.root.is_dir() else []
+            for m in matches:
+                try:
+                    m.unlink()
+                except OSError:
+                    pass
+        return len(matches)
+
+
+UPLOADS = UploadStore()
+
+
 class AudioIn:
-    """Accumulates streamed mic PCM for ONE active capture. On stop(), writes
-    the WAV atomically (*.part → rename) into sponge's inbox."""
+    """Accumulates streamed mic PCM for ONE active capture. On finish(),
+    transcribes + delivers via voice-core and returns the reply dict."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -250,12 +276,14 @@ class AudioIn:
             self._pcm.append(pcm)
             return True
 
-    def finish(self, attachments=None):
-        """Write the accumulated WAV into sponge's inbox. Returns the reply
-        dict. Atomic: write *.part then rename, so sponge only ever sees
-        complete files. `attachments` (optional) lists the server ids of
-        files uploaded for THIS capture — written as a .attachments
-        sidecar so sponge attaches only those, never sweeps the inbox."""
+    def finish(self, attachments=None, instance=None):
+        """Transcribe the accumulated WAV via voice-core, then deliver.
+
+        `attachments` lists upload ids for THIS capture (resolved from the
+        gateway's UploadStore, never a directory sweep). `instance` pins
+        the target TUI. Returns the reply dict with transcript + delivery
+        label; empty/short captures are a clean no-op.
+        """
         with self._lock:
             if not self.active:
                 return {'ok': False, 'error': 'not streaming'}
@@ -272,22 +300,18 @@ class AudioIn:
             return {'ok': True, 'captured': False,
                     'detail': f'too short ({len(pcm)} bytes < {MIN_PCM_BYTES}); '
                               'nothing dropped'}
-        try:
-            SPONGE_INBOX.mkdir(parents=True, exist_ok=True)
-            name = f'stream-{uuidlib.uuid4().hex[:12]}'
-            part = SPONGE_INBOX / f'{name}.part'
-            final = SPONGE_INBOX / f'{name}.wav'
-            part.write_bytes(wav_bytes(pcm))
-            # Publish metadata before the WAV becomes visible to sponge.
-            sidecar = SPONGE_INBOX / f'{name}.attachments'
-            sidecar_part = sidecar.with_suffix('.attachments.part')
-            sidecar_part.write_text('\n'.join(attachments or []))
-            sidecar_part.rename(sidecar)
-            part.rename(final)
-        except OSError as exc:
-            return {'ok': False, 'error': f'inbox write failed: {exc}'}
-        return {'ok': True, 'captured': True,
-                'detail': f'wav dropped for sponge: {final.name}'}
+        if CORE is None:
+            return {'ok': False, 'error': _CORE_ERROR or 'voice-core unavailable'}
+        uploads = UPLOADS.resolve(attachments)
+        if attachments and not uploads:
+            print(f'{LOG_PREFIX}: attachments listed {len(attachments)} id(s) '
+                  f'but none found in upload store; attaching nothing',
+                  flush=True)
+        result = CORE.transcribe_bytes(wav_bytes(pcm), attachments=uploads,
+                                       instance=instance)
+        return {'ok': result.ok, 'captured': True,
+                'transcript': result.transcript,
+                'label': result.label, 'error': result.error}
 
     def snapshot(self):
         with self._lock:
@@ -296,6 +320,7 @@ class AudioIn:
 
 
 AUDIO = AudioIn()
+
 
 # ── Audio OUT — TTS tee to open sockets ─────────────────────────────────────
 # squid-tts serves raw streaming PCM (POST /tts/raw, chunked, sample rate in
@@ -465,7 +490,10 @@ def ws_handle_control(conn, cmd_obj):
         atts = cmd_obj.get('attachments')
         if not isinstance(atts, list):
             atts = None
-        reply = AUDIO.finish(attachments=atts)
+        inst = cmd_obj.get('instance')
+        if not isinstance(inst, str) or not inst.strip():
+            inst = None
+        reply = AUDIO.finish(attachments=atts, instance=inst)
         reply['cmd'] = 'stream_stop'
         return reply
     if cmd == 'stream_status':
@@ -484,7 +512,10 @@ def ws_handle_control(conn, cmd_obj):
         return {'ok': False, 'cmd': 'start', 'busy': busy,
                 'error': snap['last_error']}
     if cmd == 'stop':
-        ok, detail = CAPTURE.stop()
+        inst = cmd_obj.get('instance')
+        if not isinstance(inst, str) or not inst.strip():
+            inst = None
+        ok, detail = CAPTURE.stop(instance=inst)
         snap = CAPTURE.snapshot()
         return {'ok': ok, 'cmd': 'stop', 'transcript': snap['last_transcript'],
                 'delivery': snap['last_delivery'], 'detail': detail}
@@ -572,8 +603,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
+        # CORS: the panel UI (Vite :5173) posts uploads directly here.
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods',
+                         'GET, POST, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers',
+                         'Content-Type, X-Upload-Id, X-Filename')
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods',
+                         'GET, POST, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers',
+                         'Content-Type, X-Upload-Id, X-Filename')
+        self.end_headers()
 
     def _ws_worker(self, conn):
         """WS worker: serve the connection, then signal handle() to unblock."""
@@ -581,6 +627,13 @@ class Handler(BaseHTTPRequestHandler):
             ws_serve(conn, self.client_address)
         finally:
             self._ws_done.set()
+
+    def do_DELETE(self):
+        # Only /uploads/<uid> is deletable; everything else is 405.
+        if not self.path.split('?')[0].startswith('/uploads/'):
+            self._json({'error': 'method not allowed'}, 405)
+            return
+        self.do_POST()
 
     def do_GET(self):
         path = self.path.split('?')[0]
@@ -664,6 +717,38 @@ class Handler(BaseHTTPRequestHandler):
             ws_broadcast_text(json.dumps({'cmd': 'tts_done'}))
             self._json({'ok': True})
             return
+        if path == '/uploads':
+            # Store one uploaded file under the client's uid; stream_stop
+            # lists uids so delivery attaches only THIS capture's files.
+            length = int(self.headers.get('Content-Length', 0))
+            uid = (self.headers.get('X-Upload-Id') or '').strip()
+            if not uid or length <= 0:
+                self._json({'ok': False, 'error': 'X-Upload-Id and body required'}, 400)
+                return
+            if length > UPLOAD_MAX_BYTES:
+                self._json({'ok': False, 'error': f'file too large (max {UPLOAD_MAX_BYTES} bytes)'}, 413)
+                return
+            data = self.rfile.read(length)
+            dest = UPLOADS.save(uid, self.headers.get('X-Filename'), data)
+            self._json({'ok': True, 'id': uid, 'path': str(dest)})
+            return
+        if path.startswith('/uploads/'):
+            # DELETE /uploads/<uid> — remove only upload-<uid>.* from the
+            # store (never arbitrary paths). Mirrors the old spec-server
+            # chip ✕ behaviour, now gateway-owned.
+            if self.command != 'DELETE':
+                self._json({'error': 'method not allowed'}, 405)
+                return
+            uid = path.split('/', 2)[-1]
+            if not uid or '/' in uid or uid in ('.', '..'):
+                self._json({'ok': False, 'error': 'invalid id'}, 400)
+                return
+            removed = UPLOADS.remove(uid)
+            if not removed:
+                self._json({'ok': False, 'error': 'not found'}, 404)
+                return
+            self._json({'ok': True, 'deleted': removed})
+            return
         if path == '/start':
             if CAPTURE.try_start():
                 self._json({'ok': True, 'state': 'recording'})
@@ -675,7 +760,16 @@ class Handler(BaseHTTPRequestHandler):
                            409 if busy else 500)
             return
         if path == '/stop':
-            ok, detail = CAPTURE.stop()
+            inst = self.headers.get('X-Instance')
+            if not inst:
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
+                    inst = body.get('instance')
+                except (json.JSONDecodeError, ValueError):
+                    inst = None
+            if not isinstance(inst, str) or not inst.strip():
+                inst = None
+            ok, detail = CAPTURE.stop(instance=inst)
             snap = CAPTURE.snapshot()
             self._json({'ok': ok, 'transcript': snap['last_transcript'],
                         'delivery': snap['last_delivery'],

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ─── squid-tts setup (main) ──────────────────────────────────────────────────
 # Installs the local multilingual TTS server.
-# Default provider: pocket. Change in ~/.config/squid-tts/settings.json.
+# Default provider: supertonic. Change in ~/.config/squid-tts/settings.json.
 #
 # This script:
 #   1. Creates ~/.config/squid-tts/settings.json (if missing)
@@ -32,18 +32,18 @@ if [ ! -f "$SETTINGS" ]; then
     mkdir -p "$CONFIG_DIR"
     cat > "$SETTINGS" <<'JSON'
 {
-  "provider": "pocket",
-  "default_voices": {"english": "jane", "french": "jane"},
+  "provider": "supertonic",
+  "default_voices": {"english": "lily", "french": "lily"},
   "default_language": "english"
 }
 JSON
-    info "created $SETTINGS (default provider: pocket)"
+    info "created $SETTINGS (default provider: supertonic)"
 else
-    PROVIDER=$(python3 -c "import json; print(json.load(open('$SETTINGS')).get('provider','pocket'))")
+    PROVIDER=$(python3 -c "import json; print(json.load(open('$SETTINGS')).get('provider','supertonic'))")
     info "config exists (provider: $PROVIDER)"
 fi
 
-PROVIDER=$(python3 -c "import json; print(json.load(open('$SETTINGS')).get('provider','pocket'))")
+PROVIDER=$(python3 -c "import json; print(json.load(open('$SETTINGS')).get('provider','supertonic'))")
 
 # ─── 2. Call provider sub-installer ─────────────────────────────────────────
 case "$PROVIDER" in

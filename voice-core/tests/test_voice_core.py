@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Tests for voice-core: HexCapture, Delivery, Coordinator.
+
+Headless-safe: fake Hex runner + fake squid-os client, no display, no
+microphone, no real binaries.
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from voice_core import Coordinator, Delivery, HexCapture  # noqa: E402
+from voice_core.hex_capture import NO_SPEECH_EXIT  # noqa: E402
+import fake_hex  # noqa: E402
+
+
+class FakeClient:
+    OK = 0
+    UNCERTAIN = 1
+    REJECTED = 2
+    DEFAULT_TIMEOUT = 5.0
+    DISCOVER_OK = 'ok'
+    DISCOVER_NONE = 'no_tui'
+    DISCOVER_AMBIGUOUS = 'ambiguous'
+    READY_TIMEOUT = 15.0
+
+    class SessionMismatchError(Exception):
+        pass
+
+    def __init__(self, instances=('tui-1',)):
+        self.instances = list(instances)
+        self.sends = []
+        self.status_calls = []
+        self.send_result = (0, {'version': 1, 'status': 'accepted',
+                                'session_id': 'sess-1'}, '')
+        self.status_result = (0, {'version': 1, 'status': 'pending'}, '')
+
+    def find_instances(self, runtime_dir=None):
+        return list(self.instances)
+
+    @staticmethod
+    def resolve_instance(instances):
+        if len(instances) == 1:
+            return FakeClient.DISCOVER_OK, instances[0]
+        if not instances:
+            return FakeClient.DISCOVER_NONE, None
+        return FakeClient.DISCOVER_AMBIGUOUS, None
+
+    def current_session(self, instance=None, timeout=None):
+        return 'sess-1'
+
+    def send(self, text, request_id=None, when='step', session=None,
+             instance=None):
+        self.sends.append({'text': text, 'request_id': request_id,
+                           'instance': instance})
+        return self.send_result
+
+    def status(self, request_id=None, instance=None, timeout=None):
+        self.status_calls.append(request_id)
+        return self.status_result
+
+
+def make_delivery(tmp, **kw):
+    return Delivery(client=FakeClient(**kw.pop('client_kw', {})),
+                    outbox_path=Path(tmp) / 'outbox.jsonl',
+                    consumed_dir=Path(tmp) / 'consumed',
+                    log=lambda _m: None)
+
+
+class TestHexCapture(unittest.TestCase):
+    def test_start_stop_live_mic(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): (0, '', ''),
+            fake_hex.hex_dictation_stop_print(): (0, 'hello world', ''),
+        })
+        hexc = HexCapture(runner=runner)
+        hexc.start()
+        rc, stdout, _ = hexc.stop()
+        self.assertEqual((rc, stdout), (0, 'hello world'))
+        self.assertEqual(runner.calls, [fake_hex.hex_dictation_start(),
+                                         fake_hex.hex_dictation_stop_print()])
+
+    def test_start_failure_raises(self):
+        runner = fake_hex.FakeRunner({fake_hex.hex_dictation_start():
+                                      (1, '', 'boom')})
+        with self.assertRaises(RuntimeError):
+            HexCapture(runner=runner).start()
+
+    def test_no_speech_exit_4_is_normal(self):
+        runner = fake_hex.FakeRunner({fake_hex.hex_dictation_stop_print():
+                                      (NO_SPEECH_EXIT, '', 'no speech')})
+        rc, _, _ = HexCapture(runner=runner).stop()
+        self.assertEqual(rc, NO_SPEECH_EXIT)
+
+    def test_transcribe_file_json_and_raw_fallback(self):
+        runner = fake_hex.FakeRunner()
+        hexc = HexCapture(runner=runner)
+        runner.responses[fake_hex.hex_transcribe('/tmp/a.wav')] = \
+            (0, fake_hex.json_transcript('bonjour'), '')
+        self.assertEqual(hexc.parse_transcript(0, fake_hex.json_transcript('x')), 'x')
+        rc, out, _ = hexc.transcribe_file('/tmp/a.wav')
+        self.assertEqual((rc, HexCapture.parse_transcript(rc, out)), (0, 'bonjour'))
+        self.assertEqual(HexCapture.parse_transcript(0, 'plain text'), 'plain text')
+        self.assertEqual(HexCapture.parse_transcript(1, 'err'), '')
+
+    def test_default_runner_accepts_explicit_timeout(self):
+        # Regression: _default_runner used to hardcode timeout=120 AND accept
+        # **kwargs, so every HexCapture call passing timeout= crashed with
+        # "multiple values for keyword argument 'timeout'".
+        import subprocess
+        from voice_core.hex_capture import _default_runner
+        try:
+            _default_runner(['false'], timeout=5)
+        except TypeError as e:
+            self.fail(f'default runner rejected explicit timeout: {e}')
+        except subprocess.CalledProcessError:
+            pass
+
+    def test_cancel_never_raises(self):
+        def boom(*a, **k):
+            raise OSError('hex gone')
+        HexCapture(runner=boom).cancel()  # must not raise
+
+
+class TestDelivery(unittest.TestCase):
+    def test_deliver_persists_before_send_and_queues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp)
+            self.assertEqual(d.deliver('hello'), 'Queued')
+            entries = [json.loads(ln) for ln in
+                       Path(tmp, 'outbox.jsonl').read_text().splitlines()]
+            self.assertEqual(entries[-1]['status'], 'queued')
+            self.assertEqual(d.client.sends[0]['text'], 'hello')
+
+    def test_attach_consumes_first_and_refs_consumed_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, 'upload-1.png')
+            src.write_bytes(b'x')
+            d = make_delivery(tmp)
+            out = d.attach('hello', [src])
+            self.assertFalse(src.exists())
+            self.assertEqual(out, 'hello ; Attachments: @file:'
+                             + str(Path(tmp, 'consumed', 'upload-1.png')))
+            self.assertTrue(Path(tmp, 'consumed', 'upload-1.png').exists())
+
+    def test_attach_none_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp)
+            self.assertEqual(d.attach('hello', None), 'hello')
+            self.assertEqual(d.attach('hello', []), 'hello')
+
+    def test_ambiguous_target_rejected_without_send(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp, client_kw={'instances': ('a', 'b')})
+            self.assertEqual(d.deliver('hi'), 'failed')
+            self.assertEqual(d.client.sends, [])
+
+    def test_uncertain_retries_same_id_then_queries_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp)
+            d.client.send_result = (FakeClient.UNCERTAIN, None, 'timeout')
+            d.client.status_result = (0, {'version': 1, 'status': 'pending'}, '')
+            label = d.deliver('retry me')
+            self.assertEqual(label, 'Queued')
+            self.assertEqual(len(d.client.sends), Delivery.MAX_ATTEMPTS)
+            self.assertEqual(len({s['request_id'] for s in d.client.sends}), 1)
+
+
+class TestDeliveryInstancePin(unittest.TestCase):
+    def test_pinned_instance_skips_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp, client_kw={'instances': ('a', 'b')})
+            # Two live instances would be ambiguous; a pin bypasses that.
+            self.assertEqual(d.deliver('pinned', instance='b'), 'Queued')
+            self.assertEqual(d.client.sends[0]['text'], 'pinned')
+
+    def test_unpinned_two_instances_still_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_delivery(tmp, client_kw={'instances': ('a', 'b')})
+            self.assertEqual(d.deliver('unpinned'), 'failed')
+            self.assertEqual(d.client.sends, [])
+
+
+class TestCoordinator(unittest.TestCase):
+    def _core(self, tmp, runner, mode_check=None):
+        return Coordinator(
+            hex_capture=HexCapture(runner=runner),
+            delivery=make_delivery(tmp),
+            mode_check=mode_check or (lambda: True),
+            log=lambda _m: None)
+
+    def test_start_stop_delivers(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): (0, '', ''),
+            fake_hex.hex_dictation_stop_print(): (0, 'dictated', ''),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, runner)
+            core.start()
+            self.assertTrue(core.recording)
+            result = core.stop()
+            self.assertTrue(result.ok)
+            self.assertEqual(result.transcript, 'dictated')
+            self.assertEqual(core.delivery.client.sends[0]['text'], 'dictated')
+
+    def test_double_start_raises_and_stop_when_idle_raises(self):
+        runner = fake_hex.FakeRunner({fake_hex.hex_dictation_start(): (0, '', '')})
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, runner)
+            core.start()
+            with self.assertRaises(Exception):
+                core.start()
+            core.stop()
+            with self.assertRaises(Exception):
+                core.stop()
+
+    def test_no_speech_stop_is_idle_and_delivers_nothing(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): (0, '', ''),
+            fake_hex.hex_dictation_stop_print(): (NO_SPEECH_EXIT, '', ''),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, runner)
+            core.start()
+            result = core.stop()
+            self.assertEqual((result.ok, result.label), (True, 'idle'))
+            self.assertEqual(core.delivery.client.sends, [])
+
+    def test_transcribe_bytes_end_to_end_with_attachments(self):
+        class CapturingRunner(fake_hex.FakeRunner):
+            def __call__(self, args, **kwargs):
+                if tuple(args)[:2] == ('hex', 'transcribe'):
+                    assert Path(args[2]).exists(), 'wav temp file must exist'
+                    return _ok(fake_hex.json_transcript('from stream'))
+                return super().__call__(args, **kwargs)
+
+        def _ok(out):
+            class R:
+                returncode = 0
+                stdout = out
+                stderr = ''
+            return R()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            upload = Path(tmp, 'upload-9.txt')
+            upload.write_text('data')
+            core = self._core(tmp, CapturingRunner())
+            result = core.transcribe_bytes(b'\x00\x01' * 100,
+                                           attachments=[upload])
+            self.assertTrue(result.ok)
+            sent = core.delivery.client.sends[0]['text']
+            self.assertIn('from stream', sent)
+            self.assertIn('@file:', sent)
+            self.assertFalse(upload.exists())  # consumed
+
+    def test_mode_changed_persists_and_does_not_deliver(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): (0, '', ''),
+            fake_hex.hex_dictation_stop_print(): (0, 'lost', ''),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, runner, mode_check=lambda: False)
+            core.start()
+            result = core.stop()
+            self.assertFalse(result.ok)
+            self.assertEqual(core.delivery.client.sends, [])
+            entry = json.loads(Path(tmp, 'outbox.jsonl').read_text().strip())
+            self.assertEqual(entry['status'], 'mode-changed')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -35,7 +35,7 @@ addition, never the only route.
   the live TUI — no paste, no focus stealing, no clipboard damage, and delivery mid-stream or
   mid-tool-call.
 - **Voice from anywhere on the tailnet.** The gateway exposes start/stop/status and a WebSocket
-  control channel, so a phone or a companion device is just another client.
+  control channel, so a phone or a remote client is just another client.
 - **Headless and reboot-safe.** Every piece is a systemd unit. No interactive setup after install.
 
 ## Components
@@ -49,11 +49,10 @@ addition, never the only route.
 | **squid-sponge** | `squid-sponge/` | Desktop skin — hotkey capture and delivery. The proven path the others reuse. |
 | **hex-enter** | `hex-enter/` | Small daemon: presses Enter after each Hex dictation. |
 | **squid-tray** | `squid-tray/` | Top-bar icon; toggles the services above. |
-| **squid-companion** | `squid-companion/` | Wear OS watch control. **Design only, not implemented.** |
 
 Two rules keep this from sprawling. The gateway is a **thin orchestrator** — it moves bytes and
 calls engines, it never does audio math. And capture/delivery logic lives in exactly one place;
-sponge, the gateway, and the companion are all skins over it.
+sponge and the gateway are skins over it.
 
 ## Surfaces
 
@@ -78,16 +77,16 @@ connected listeners.
 
 ## TTS backends
 
-The server picks a provider from `~/.config/squid-tts/settings.json`. **Pocket** (Kyutai) is the
-default: CPU-only, ~85M params, no VRAM. **Supertonic 3** is the alternative: one multilingual
-ONNX model, 44.1 kHz, built-in voices M1–M5 / F1–F5. Both stream chunked WAV, so audio starts
+The server picks a provider from `~/.config/squid-tts/settings.json`. **Supertonic 3** is the
+default: one multilingual ONNX model, 44.1 kHz, built-in voices M1–M5 / F1–F5. **Pocket** (Kyutai)
+is the alternative: CPU-only, ~85M params, no VRAM. Both stream chunked WAV, so audio starts
 while synthesis continues.
 
 ## Install
 
 ```sh
 bash squid-stack.sh          # STT stack — idempotent, skips what's installed
-bash squid-tts/install.sh    # TTS server (default backend: pocket)
+bash squid-tts/install.sh    # TTS server (default backend: supertonic)
 bash squid-sponge/install.sh # desktop hotkey path (needs GUI)
 bash squid-tray/install.sh   # top-bar icon (needs GUI)
 ```
@@ -120,7 +119,7 @@ restart.
 
 - Two live TUI instances → delivery refuses rather than guessing a target.
 - The sponge needs a graphical X11 session and `python3-xlib`.
-- `squid-companion` (watch) and the `voice-core` shared-lib refactor are still design-stage.
+- `voice-core` is now implemented; a remote Android/phone client is still design-stage.
 - The gateway binds `0.0.0.0` by default (`VOICE_GATEWAY_HOST`); reach it over Tailscale, not the open internet.
 
 ## Links

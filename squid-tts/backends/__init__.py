@@ -2,12 +2,12 @@
 
 Config: ~/.config/squid-tts/settings.json
   {
-    "provider": "pocket" | "supertonic",
-    "default_voices": {"english": "jane", "french": "jane"},
+    "provider": "supertonic" | "pocket",
+    "default_voices": {"english": "lily", "french": "lily"},
     "default_language": "english"
   }
 
-If the file is missing, defaults to pocket with jane/jane.
+If the file is missing, defaults to supertonic (daniel/sarah).
 """
 import json
 import os
@@ -17,8 +17,8 @@ CONFIG_DIR = Path(os.path.expanduser("~/.config/squid-tts"))
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 
 DEFAULTS = {
-    "provider": "pocket",
-    "default_voices": {"english": "jane", "french": "jane"},
+    "provider": "supertonic",
+    "default_voices": {"english": "lily", "french": "lily"},
     "default_language": "english",
 }
 
@@ -42,7 +42,7 @@ def load_settings() -> dict:
 def get_backend(default_language: str = None):
     """Instantiate and return the configured backend (loaded and ready)."""
     settings = load_settings()
-    provider = settings.get("provider", "pocket")
+    provider = settings.get("provider", "supertonic")
     default_lang = default_language or settings.get("default_language", "english")
     default_voices = settings.get("default_voices", DEFAULTS["default_voices"])
 

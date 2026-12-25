@@ -1,7 +1,7 @@
-# squid-voice-gateway — design
+# squid-gateway — design
 
 Status: designed, not implemented. 2026-11-21.
-Location: squid-stack repository; new service folder `squid-voice-gateway/`, new shared lib `voice-core/`.
+Location: squid-stack repository; new service folder `squid-gateway/`, new shared lib `voice-core/`.
 Provenance: the capture-coordinator rules (ownership, leases, idempotency, security) come from the earlier companion design (2026-11-17, since removed). Watch/phone/laptop become just clients of one gateway. No separate bridge project.
 
 ## Goal
@@ -9,12 +9,12 @@ Provenance: the capture-coordinator rules (ownership, leases, idempotency, secur
 One headless voice box on a server (or the laptop itself): remote speech IN, local voice OUT, full remote control — no UI, no 8 billion services.
 
 ```
-remote client ──▶ voice-gateway ──▶ Hex (STT) ──▶ Squid-OS input gateway
+remote client ──▶ gateway ──▶ Hex (STT) ──▶ Squid-OS input gateway
       ▲                                        text
       └──────────── squid-tts (TTS, tee'd) ◀───┘
 ```
 
-Three existing units stay (`hex.service`, `squid-tts.service`, `squid-sponge.service`); exactly ONE new unit is added: `squid-voice-gateway.service`.
+Three existing units stay (`hex.service`, `squid-tts.service`, `squid-sponge.service`); exactly ONE new unit is added: `squid-gateway.service`.
 
 ## Non-negotiables
 
@@ -36,10 +36,10 @@ squid-stack/
 ├── squid-sponge/                ← desktop skin (exists, refactored to import voice-core)
 │   └── main.py                  ← X11 chord poll + GTK tray → calls voice-core
 │
-├── squid-voice-gateway/         ← NEW server skin
-│   ├── squid_voice_gateway.py   ← WS listener + PipeWire link + TTS tee + control channel
+├── squid-gateway/         ← NEW server skin
+│   ├── squid_gateway.py   ← WS listener + PipeWire link + TTS tee + control channel
 │   ├── install.sh
-│   └── squid-voice-gateway.service
+│   └── squid-gateway.service
 │
 └── squid-tts/                   ← exists, untouched except optional route field
 ```
@@ -51,7 +51,7 @@ squid-stack/
 | `hex.service` (`hex service`) | STT engine, headless mode | exists |
 | `squid-tts.service` | TTS engine (Pocket default, Supertonic alt) | exists |
 | `squid-sponge.service` | desktop hotkey path | exists, refactored onto voice-core |
-| `squid-voice-gateway.service` | the server bridge | **the only new one** |
+| `squid-gateway.service` | the server bridge | **the only new one** |
 
 Why squid-tts stays a separate service: heavy (models resident in RAM), useful standalone, loopback HTTP is free. The gateway talks to it over `127.0.0.1:8811`; if that's down, TTS routes degrade to an error event, STT still works.
 
@@ -77,7 +77,7 @@ route: remote     → [remote_session]
 route: both       → [local_player, remote_session]
 ```
 
-- **Setting level**: `route:` key in `~/.config/squid-voice-gateway/settings.json`, hot-reloaded (same pattern as sponge's hotkey file).
+- **Setting level**: `route:` key in `~/.config/squid-gateway/settings.json`, hot-reloaded (same pattern as sponge's hotkey file).
 - **Per-call override**: optional `"route"` field in the `/tts` JSON.
 - **Per-client policy**: a client's allowed routes come from its token entry (see auth). A `remote`-only client can never force `speaker`.
 - **Guard rail**: route includes `remote` but no listener registered → fall back to local + log. TTS never silently dies.
@@ -119,7 +119,7 @@ From sponge's `squid_client.py`, verbatim semantics: application receipt proves 
 ## Auth & exposure
 
 - **Transport**: Tailscale only. Gateway binds tailnet interface (or loopback + Tailscale Serve). Never 0.0.0.0, never Funnel, no plaintext fallback.
-- **Identity**: per-client bearer tokens in `~/.config/squid-voice-gateway/clients.json`:
+- **Identity**: per-client bearer tokens in `~/.config/squid-gateway/clients.json`:
 
 ```json
 {
@@ -128,7 +128,7 @@ From sponge's `squid_client.py`, verbatim semantics: application receipt proves 
 }
 ```
 
-- CLI: `squid-voice-gateway client add <name>`, `client revoke <name>` — hot-reloaded, instant kill, no restart.
+- CLI: `squid-gateway client add <name>`, `client revoke <name>` — hot-reloaded, instant kill, no restart.
 - Capability = f(client): token determines allowed routes and (later) allowed ops. Allowlisted operations only, strict sizes/deadlines/rate limits, no shell execution, no arbitrary prompt endpoint.
 - **Later, if wanted**: Tailscale node identity (source IP → device allowlist) augments/replaces tokens. Zero extra infra.
 - **Never needed**: public endpoints, TLS termination ceremony beyond Tailscale, OAuth.
@@ -157,11 +157,11 @@ squid-panel becomes a thin client of the gateway — no separate bridge, no dupl
 ## Repository & deployment
 
 ```
-squid-voice-gateway/
+squid-gateway/
   DESIGN.md
-  squid_voice_gateway.py
+  squid_gateway.py
   install.sh               ← checks deps: hex, pipewire, tailscale, squid-tts reachable
-  squid-voice-gateway.service
+  squid-gateway.service
 voice-core/
   pyproject.toml
   voice_core/...

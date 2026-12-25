@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""squid-voice-gateway — remote voice control over voice-core.
+"""squid-gateway — remote voice control over voice-core.
 
 A tiny HTTP daemon (stdlib only) that lets a remote client (the deck
 a remote client, a phone, curl) dictate into Squid-OS:
@@ -49,9 +49,9 @@ from pathlib import Path
 # Bind address. Default 0.0.0.0 so the gateway is reachable from the LAN and
 # tailnet (phone pane). Access control is deferred to bearer-token auth (see
 # DESIGN.md) — on a trusted home/tailnet network this is acceptable interim.
-# Override with VOICE_GATEWAY_HOST (e.g. 127.0.0.1 for loopback-only).
-HOST = os.environ.get('VOICE_GATEWAY_HOST', '0.0.0.0')
-PORT = int(os.environ.get('VOICE_GATEWAY_PORT', '8820'))
+# Override with SQUID_GATEWAY_HOST (e.g. 127.0.0.1 for loopback-only).
+HOST = os.environ.get('SQUID_GATEWAY_HOST', '0.0.0.0')
+PORT = int(os.environ.get('SQUID_GATEWAY_PORT', '8820'))
 STOP_TIMEOUT = 20        # ceiling for `hex dictation stop --print` (s)
 START_TIMEOUT = 15       # ceiling for `hex dictation start` (s)
 LOG_PREFIX = 'voice-gw'
@@ -87,7 +87,7 @@ except ImportError:  # pragma: no cover - voice-core not installed yet
 def _make_core():
     if Coordinator is None:
         raise RuntimeError('voice-core not importable — install voice-core '
-                           '(see squid-voice-gateway install)')
+                           '(see squid-gateway install)')
     return Coordinator(hex_capture=HexCapture(), delivery=Delivery(),
                        mode_check=lambda: True, log=lambda m: print(
                            f'{LOG_PREFIX}: {m}', flush=True))
@@ -211,7 +211,7 @@ class UploadStore:
 
     def __init__(self, root=None):
         self.root = Path(root) if root else \
-            Path.home() / '.local' / 'state' / 'squid-voice-gateway' / 'uploads'
+            Path.home() / '.local' / 'state' / 'squid-gateway' / 'uploads'
         self._lock = threading.Lock()
 
     def save(self, uid, filename, data: bytes):
@@ -575,7 +575,7 @@ def ws_serve(conn, addr):
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'squid-voice-gateway/0.1'
+    server_version = 'squid-gateway/0.1'
     # Last sample rate announced for /audio relays (per-handler instance).
     _last_chunk_rate = None
     # Firefox requires HTTP/1.1 for WebSocket upgrades (it rejects the 101

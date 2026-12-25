@@ -1,6 +1,6 @@
 # EPIC: Squid Voice Gateway — headless remote voice box for Squid-OS
 Why: Today voice control of Squid-OS is desktop-only: sponge needs X11 hotkey + physical mic, and squid-tts output only plays locally. We want a server-side voice bridge: remote audio in via Hex (virtual PipeWire mic), transcripts delivered to Squid-OS through the existing gateway, TTS tee'd back to remote listeners, full remote control over one authenticated WebSocket — with zero duplicated pipeline code.
-Outcomes: One new systemd unit (squid-voice-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the earlier companion design.
+Outcomes: One new systemd unit (squid-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the earlier companion design.
 
 ## MILESTONE: 1 - Voice Core Library
 Pattern: Shared Kernel, Port & Adapter
@@ -8,7 +8,7 @@ Objective: Extract Hex capture, Squid-OS delivery, and the capture coordinator o
 Success: Sponge dictation works identically after the refactor; all coordinator/delivery semantics covered by fake-hex-CLI tests that run without a mic or display.
 Diagram: graph TD
   A[squid-sponge main.py] --> B[voice-core]
-  C[squid-voice-gateway] --> B
+  C[squid-gateway] --> B
   B --> D[hex_capture — hex CLI adapter]
   B --> E[delivery — Squid-OS gateway + outbox]
   B --> F[coordinator — ownership state machine]
@@ -72,7 +72,7 @@ Verification: systemctl restart squid-sponge && journalctl -u squid-sponge -n 20
 
 ## MILESTONE: 2 - Gateway Transport & Auth
 Pattern: Port & Adapter, Token Auth
-Objective: Stand up squid-voice-gateway as one WebSocket service: per-client bearer tokens with route policy, multiplexed audio/control frames, coordinator wired behind the control channel.
+Objective: Stand up squid-gateway as one WebSocket service: per-client bearer tokens with route policy, multiplexed audio/control frames, coordinator wired behind the control channel.
 Success: Two authenticated fake clients can drive captures end-to-end against fake Hex; unauthenticated or over-policy requests are rejected; no ports exposed beyond tailnet/loopback.
 Diagram: sequenceDiagram
   participant C as Remote client
@@ -95,37 +95,37 @@ Diagram: sequenceDiagram
 
 ### TASK: 2.1 - Gateway skeleton — WS listener, token auth, client management CLI
 Type: feature
-What: Create squid_voice_gateway.py: single WebSocket server (tailnet/loopback bind only), bearer-token check against hot-reloaded clients.json, per-client route policy, and the client add/revoke CLI.
+What: Create squid_gateway.py: single WebSocket server (tailnet/loopback bind only), bearer-token check against hot-reloaded clients.json, per-client route policy, and the client add/revoke CLI.
 Why: Identity and exposure are the foundation — everything else multiplexes over this socket, and capability must be a function of the client from day one.
-Files: + squid-voice-gateway/squid_voice_gateway.py
-Files: + squid-voice-gateway/install.sh
-Snippet: # clients.json (hot-reloaded)\n# {"phone": {"token": "<64-char>", "routes": ["remote"]}}\nclass Gateway:\n    def on_connect(self, ws, token) -> ClientProfile: ...   # reject unknown/revoked\n    def allowed_route(self, client, route) -> bool: ...\n# CLI: squid-voice-gateway client add <name> / client revoke <name>\n# bind: tailscale interface or 127.0.0.1 + Tailscale Serve — never 0.0.0.0\n# allowlisted ops, size/deadline/rate limits, no shell exec, no prompt endpoint
+Files: + squid-gateway/squid_gateway.py
+Files: + squid-gateway/install.sh
+Snippet: # clients.json (hot-reloaded)\n# {"phone": {"token": "<64-char>", "routes": ["remote"]}}\nclass Gateway:\n    def on_connect(self, ws, token) -> ClientProfile: ...   # reject unknown/revoked\n    def allowed_route(self, client, route) -> bool: ...\n# CLI: squid-gateway client add <name> / client revoke <name>\n# bind: tailscale interface or 127.0.0.1 + Tailscale Serve — never 0.0.0.0\n# allowlisted ops, size/deadline/rate limits, no shell exec, no prompt endpoint
 Acceptance: Unknown/revoked token → connection rejected, logged without the token value
 Acceptance: Revoke takes effect on the next hot-reload without restart
 Acceptance: install.sh reports missing prereqs (hex, pipewire, tailscale, squid-tts health) and never sudo-installs or opens ports
-Verification: python -m pytest squid-voice-gateway/tests/test_auth.py
+Verification: python -m pytest squid-gateway/tests/test_auth.py
 
 ### TASK: 2.2 - Control channel — commands and events over the multiplexed socket
 Type: feature
 What: Implement the JSON control protocol (start/stop/cancel/tts/set_route/status) and event stream (state/transcript/tts_start/tts_done) mapped onto coordinator.submit, with the open socket as the listening registration.
 Why: This is the remote-control surface: one socket does capture control, TTS requests, and status — no second API to maintain.
-Files: + squid-voice-gateway/squid_voice_gateway.py
-Files: + squid-voice-gateway/tests/test_control.py
+Files: + squid-gateway/squid_gateway.py
+Files: + squid-gateway/tests/test_control.py
 Snippet: # text frames = JSON, binary frames = audio\n# up:   {"cmd":"start|stop|cancel", "capture_id","command_id","sequence"}\n# up:   {"cmd":"tts","text":...,"route":...}  {"cmd":"set_route"}  {"cmd":"status"}\n# down: {"event":"state|transcript|tts_start|tts_done", ...}\n# disconnect → lease stops renewing → coordinator cancels owned capture\n# set_route validated against client policy; mode changes NEVER accepted remotely
 Acceptance: Full start→stop cycle returns transcript event with Squid-OS receipt id
 Acceptance: Duplicate/out-of-order commands behave per coordinator idempotency rules
 Acceptance: Remote cannot change mode or trigger ops outside its allowlist
-Verification: python -m pytest squid-voice-gateway/tests/test_control.py
+Verification: python -m pytest squid-gateway/tests/test_control.py
 
 ### TASK: 2.3 - Two-client concurrency and failure tests against fake Hex
 Type: test
 What: Add integration tests: two clients racing for the lock, disconnect mid-recording (lease expiry), restart reconciliation, no-speech outcome, delivery-unavailable outbox retention.
 Why: These are exactly the failure modes that will bite on a real phone over Tailscale — they must be proven fixed in the harness before any device work.
-Files: + squid-voice-gateway/tests/test_concurrency.py
+Files: + squid-gateway/tests/test_concurrency.py
 Snippet: # scenarios (fake hex + fake squid gateway):\n# 1. client A start → client B start → B gets busy\n# 2. A disconnects mid-recording → cancel+discard, nothing submitted\n# 3. stop --print exit 4 → empty transcript event, not error\n# 4. squid delivery uncertain → outbox retains, no second submission uuid\n# 5. gateway restart → no auto-resume, conservative reconcile
 Acceptance: No scenario submits partial speech or double-delivers
 Acceptance: All five scenarios pass headless (no mic, display, or running Hex)
-Verification: python -m pytest squid-voice-gateway/tests/
+Verification: python -m pytest squid-gateway/tests/
 
 ## MILESTONE: 3 - Remote Audio In — Virtual Mic Path
 Pattern: Adapter, Pipeline
@@ -145,26 +145,26 @@ Diagram: graph LR
 Type: feature
 What: Implement the ingest leg: create/link a PipeWire virtual source (null sink ↔ source), stream WS PCM into it, and an install/setup step that points Hex's microphone setting at the virtual device.
 Why: Hex has no stream-ingest API but enumerates all PipeWire capture sources — this is the trick that makes remote audio look like a local mic to the STT engine.
-Files: + squid-voice-gateway/pipewire_link.py
-Files: + squid-voice-gateway/install.sh
+Files: + squid-gateway/pipewire_link.py
+Files: + squid-gateway/install.sh
 Snippet: # pipewire_link.py\n# ensure_virtual_source() -> node_name   # idempotent, pw-link based\n# feed(node_name, pcm_iter)              # raw bytes in, no DSP\n# setup: hex settings microphone = virtual source (one-time, documented)\n# chunking: silence-detect or fixed window decides stop boundaries —\n# never call dictation stop mid-word
 Acceptance: Virtual source appears in hex devices output after setup
 Acceptance: PCM fed to the link is audible as Hex input (verified by transcribing a known phrase)
 Acceptance: Setup is idempotent and reports (not silently fixes) when Hex already uses another custom mic
 Verification: hex devices | grep -i virtual
-Verification: python -m pytest squid-voice-gateway/tests/test_pipewire_link.py
+Verification: python -m pytest squid-gateway/tests/test_pipewire_link.py
 
 ### TASK: 3.2 - End-to-end remote dictation with batch fallback
 Type: feature
 What: Wire the full path: WS audio → virtual source → coordinator-driven hex dictation → transcript event with receipt; expose the hex transcribe file.wav batch mode as an alternate client op.
 Why: This is the milestone's vertical slice — the moment a remote voice becomes a Squid-OS input, and the batch path keeps file-based clients first-class.
-Files: + squid-voice-gateway/squid_voice_gateway.py
-Files: + squid-voice-gateway/tests/test_e2e_remote_dictation.py
+Files: + squid-gateway/squid_gateway.py
+Files: + squid-gateway/tests/test_e2e_remote_dictation.py
 Snippet: # flow: connect+auth → cmd start → audio frames (fed to virtual source)\n#       → cmd stop → coordinator stop_and_transcribe → delivery\n#       → down transcript event {text, receipt}\n# batch op: {"cmd":"transcribe_file","uri":...} → hex transcribe --json\n# concurrency rule: one recording per Hex instance — sponge hotkey and\n# remote serialize via coordinator busy + Hex recording lock
 Acceptance: Test client speaking a phrase receives transcript event with non-empty text and Squid-OS receipt
 Acceptance: Sponge physical-mic dictation still works while gateway is running
 Acceptance: Batch transcribe op returns model output without touching the live recording lock
-Verification: python -m pytest squid-voice-gateway/tests/test_e2e_remote_dictation.py
+Verification: python -m pytest squid-gateway/tests/test_e2e_remote_dictation.py
 
 ## MILESTONE: 4 - TTS Routing & Remote Voice Out
 Pattern: Fan-out, Policy
@@ -183,26 +183,26 @@ Diagram: graph TD
 Type: feature
 What: Implement the tts command handler: call squid-tts POST /tts on loopback, stream chunks to the resolved sink list (local player and/or remote WS), honor settings-file route + per-call override + client policy, and apply both guard rails.
 Why: This completes the voice box — Squid-OS responses become audible remotely, and routing is just config, matching the 'voice router' design.
-Files: + squid-voice-gateway/tts_route.py
-Files: + squid-voice-gateway/tests/test_tts_route.py
+Files: + squid-gateway/tts_route.py
+Files: + squid-gateway/tests/test_tts_route.py
 Snippet: # route: speaker | remote | both  (settings.json, hot-reloaded)\n# per-call {"route": ...} overrides; client policy caps it\n# sinks = [local_player] + [remote_session if registered]\n# guard 1: remote in route but no listener → local + log, never silent death\n# guard 2: remote disconnect mid-stream → stop tee, keep other sinks\n# format v1: WAV-over-WS acceptable; Opus wrap later for latency\n# squid-tts down → error event, STT unaffected
 Acceptance: speaker/remote/both each deliver audio to exactly the right sinks
 Acceptance: remote-only client requesting speaker is rejected or capped with a clear event
 Acceptance: Killing the remote mid-TTS leaves local playback running
-Verification: python -m pytest squid-voice-gateway/tests/test_tts_route.py
+Verification: python -m pytest squid-gateway/tests/test_tts_route.py
 
 ### TASK: 4.2 - Service unit, install script finalization, and ops docs
 Type: chore
-What: Ship squid-voice-gateway.service (After hex + squid-tts, restart=on-failure), finalize install.sh prereq checks, and write the README: setup, client minting, route config, failure table.
+What: Ship squid-gateway.service (After hex + squid-tts, restart=on-failure), finalize install.sh prereq checks, and write the README: setup, client minting, route config, failure table.
 Why: The whole point is ONE new unit that a future-you can deploy on a headless server in one command and understand from the README.
-Files: + squid-voice-gateway/squid-voice-gateway.service
-Files: + squid-voice-gateway/install.sh
-Files: + squid-voice-gateway/README.md
+Files: + squid-gateway/squid-gateway.service
+Files: + squid-gateway/install.sh
+Files: + squid-gateway/README.md
 Snippet: # systemd: After=pipewire.hex.service squid-tts.service\n#          Restart=on-failure, no display required\n# install.sh checks: hex CLI, pipewire, tailscale up, squid-tts :8811 health\n# README: architecture diagram, client add/revoke, routes, virtual-mic setup,\n#         failure behavior table, latency targets to measure
-Acceptance: systemctl enable --now squid-voice-gateway survives reboot headless
+Acceptance: systemctl enable --now squid-gateway survives reboot headless
 Acceptance: install.sh on a box missing Tailscale reports the gap and exits non-zero without installing anything
 Acceptance: Unit list stays at four services total
-Verification: systemctl status squid-voice-gateway hex squid-tts squid-sponge
+Verification: systemctl status squid-gateway hex squid-tts squid-sponge
 
 ## MILESTONE: 5 - squid-panel Client (phone + watch)
 Pattern: Thin Client, Relay
@@ -213,7 +213,7 @@ Diagram: graph TD
   B --> C[Phone app — Kotlin]
   D[AudioRecord mic] --> C
   C --> E[One WSS socket — tailnet IP]
-  E --> F[squid-voice-gateway]
+  E --> F[squid-gateway]
   F --> G[TTS audio frames back]
   G --> C
   C --> H[Playback]
@@ -228,7 +228,7 @@ Snippet: // PhoneClient (Kotlin skeleton)\n// connect: wss://gateway.tailnet-ip 
 Acceptance: Press/release on phone produces transcript receipt in Squid-OS, phone screen off
 Acceptance: TTS response audible on phone speaker within measured latency budget
 Acceptance: App kill mid-recording → server cancels, nothing submitted
-Verification: adb logcat + journalctl -u squid-voice-gateway during 30-gesture run
+Verification: adb logcat + journalctl -u squid-gateway during 30-gesture run
 
 ### TASK: 5.2 - Real-device robustness matrix and latency measurement
 Type: test

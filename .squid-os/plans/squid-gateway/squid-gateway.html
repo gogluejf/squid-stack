@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>squid-voice-gateway</title>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>squid-gateway</title>
 <style>:root { 
     --bg: #1e1e1e; --nav: #252526; --card: #2d2d2d; --border: #3e3e42; 
     --text: #d4d4d4; --accent: #569cd6; --success: #4ec9b0; 
@@ -218,7 +218,7 @@ pre { margin:5px 0 0 0; font-family:Consolas,monospace; color:#ce9178; font-size
             </div>
             <div class="meta-box">
                 <span class="meta-label">Outcomes</span>
-                <div class="meta-value">One new systemd unit (squid-voice-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the companion design.</div>
+                <div class="meta-value">One new systemd unit (squid-gateway) alongside the three existing ones; shared voice-core lib used by both sponge and gateway; remote clients (Android first) can dictate into and hear from Squid-OS over Tailscale; per-client token auth with route policy; capture ownership, leases and idempotency inherited from the companion design.</div>
             </div>
         </div>
         <div class="milestone-grid">
@@ -306,7 +306,7 @@ pre { margin:5px 0 0 0; font-family:Consolas,monospace; color:#ce9178; font-size
                 </div>
                 <pre class="mermaid">graph TD
 A[squid-sponge main.py] --> B[voice-core]
-C[squid-voice-gateway] --> B
+C[squid-gateway] --> B
 B --> D[hex_capture — hex CLI adapter]
 B --> E[delivery — Squid-OS gateway + outbox]
 B --> F[coordinator — ownership state machine]
@@ -494,7 +494,7 @@ coordinator = Coordinator(delivery=Delivery(), hexc=HexCapture())
             
             <div class="ms-overview-box">
                 <span class="cell-label">Objective</span>
-                <div class="cell-value">Stand up squid-voice-gateway as one WebSocket service: per-client bearer tokens with route policy, multiplexed audio/control frames, coordinator wired behind the control channel.</div>
+                <div class="cell-value">Stand up squid-gateway as one WebSocket service: per-client bearer tokens with route policy, multiplexed audio/control frames, coordinator wired behind the control channel.</div>
             </div>
             
             <div class="ms-success-box">
@@ -538,7 +538,7 @@ G-->>C: transcript event</pre>
                 <div class="task-grid">
                     <div class="task-cell">
                         <span class="cell-label">What</span>
-                        <span class="cell-value">Create squid_voice_gateway.py: single WebSocket server (tailnet/loopback bind only), bearer-token check against hot-reloaded clients.json, per-client route policy, and the client add/revoke CLI.</span>
+                        <span class="cell-value">Create squid_gateway.py: single WebSocket server (tailnet/loopback bind only), bearer-token check against hot-reloaded clients.json, per-client route policy, and the client add/revoke CLI.</span>
                     </div>
                     <div class="task-cell">
                         <span class="cell-label">Why</span>
@@ -547,7 +547,7 @@ G-->>C: transcript event</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/squid_voice_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/install.sh</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/squid_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/install.sh</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -557,7 +557,7 @@ G-->>C: transcript event</pre>
 class Gateway:
     def on_connect(self, ws, token) -&gt; ClientProfile: ...   # reject unknown/revoked
     def allowed_route(self, client, route) -&gt; bool: ...
-# CLI: squid-voice-gateway client add &lt;name&gt; / client revoke &lt;name&gt;
+# CLI: squid-gateway client add &lt;name&gt; / client revoke &lt;name&gt;
 # bind: tailscale interface or 127.0.0.1 + Tailscale Serve — never 0.0.0.0
 # allowlisted ops, size/deadline/rate limits, no shell exec, no prompt endpoint</code></pre>
                 </div>
@@ -567,7 +567,7 @@ class Gateway:
                     <ul class="acceptance-list"><li>Unknown/revoked token → connection rejected, logged without the token value</li><li>Revoke takes effect on the next hot-reload without restart</li><li>install.sh reports missing prereqs (hex, pipewire, tailscale, squid-tts health) and never sudo-installs or opens ports</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/test_auth.py</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-gateway/tests/test_auth.py</span> </div>
             </div>
             <div class="task-card">
                 <div class="task-header">
@@ -589,7 +589,7 @@ class Gateway:
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/squid_voice_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/tests/test_control.py</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/squid_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/tests/test_control.py</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -607,7 +607,7 @@ class Gateway:
                     <ul class="acceptance-list"><li>Full start→stop cycle returns transcript event with Squid-OS receipt id</li><li>Duplicate/out-of-order commands behave per coordinator idempotency rules</li><li>Remote cannot change mode or trigger ops outside its allowlist</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/test_control.py</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-gateway/tests/test_control.py</span> </div>
             </div>
             <div class="task-card">
                 <div class="task-header">
@@ -629,7 +629,7 @@ class Gateway:
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/tests/test_concurrency.py</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/tests/test_concurrency.py</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -647,7 +647,7 @@ class Gateway:
                     <ul class="acceptance-list"><li>No scenario submits partial speech or double-delivers</li><li>All five scenarios pass headless (no mic, display, or running Hex)</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-gateway/tests/</span> </div>
             </div></div>
         </section>
         <section id="remote-audio-in-—-virtual-mic-path" class="milestone-section">
@@ -703,7 +703,7 @@ I[hex transcribe file.wav] -.batch fallback.-> F</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/pipewire_link.py</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/install.sh</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/pipewire_link.py</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/install.sh</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -721,7 +721,7 @@ I[hex transcribe file.wav] -.batch fallback.-> F</pre>
                     <ul class="acceptance-list"><li>Virtual source appears in hex devices output after setup</li><li>PCM fed to the link is audible as Hex input (verified by transcribing a known phrase)</li><li>Setup is idempotent and reports (not silently fixes) when Hex already uses another custom mic</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ hex devices | grep -i virtual</span> <span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/test_pipewire_link.py</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ hex devices | grep -i virtual</span> <span class="task-verify">✔ python -m pytest squid-gateway/tests/test_pipewire_link.py</span> </div>
             </div>
             <div class="task-card">
                 <div class="task-header">
@@ -743,7 +743,7 @@ I[hex transcribe file.wav] -.batch fallback.-> F</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/squid_voice_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/tests/test_e2e_remote_dictation.py</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/squid_gateway.py</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/tests/test_e2e_remote_dictation.py</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -761,7 +761,7 @@ I[hex transcribe file.wav] -.batch fallback.-> F</pre>
                     <ul class="acceptance-list"><li>Test client speaking a phrase receives transcript event with non-empty text and Squid-OS receipt</li><li>Sponge physical-mic dictation still works while gateway is running</li><li>Batch transcribe op returns model output without touching the live recording lock</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/test_e2e_remote_dictation.py</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-gateway/tests/test_e2e_remote_dictation.py</span> </div>
             </div></div>
         </section>
         <section id="tts-routing-&-remote-voice-out" class="milestone-section">
@@ -816,7 +816,7 @@ I[remote drops mid-stream] --> J[stop tee, keep other sinks]</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/tts_route.py</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/tests/test_tts_route.py</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/tts_route.py</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/tests/test_tts_route.py</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -835,7 +835,7 @@ I[remote drops mid-stream] --> J[stop tee, keep other sinks]</pre>
                     <ul class="acceptance-list"><li>speaker/remote/both each deliver audio to exactly the right sinks</li><li>remote-only client requesting speaker is rejected or capped with a clear event</li><li>Killing the remote mid-TTS leaves local playback running</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-voice-gateway/tests/test_tts_route.py</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ python -m pytest squid-gateway/tests/test_tts_route.py</span> </div>
             </div>
             <div class="task-card">
                 <div class="task-header">
@@ -848,7 +848,7 @@ I[remote drops mid-stream] --> J[stop tee, keep other sinks]</pre>
                 <div class="task-grid">
                     <div class="task-cell">
                         <span class="cell-label">What</span>
-                        <span class="cell-value">Ship squid-voice-gateway.service (After hex + squid-tts, restart=on-failure), finalize install.sh prereq checks, and write the README: setup, client minting, route config, failure table.</span>
+                        <span class="cell-value">Ship squid-gateway.service (After hex + squid-tts, restart=on-failure), finalize install.sh prereq checks, and write the README: setup, client minting, route config, failure table.</span>
                     </div>
                     <div class="task-cell">
                         <span class="cell-label">Why</span>
@@ -857,7 +857,7 @@ I[remote drops mid-stream] --> J[stop tee, keep other sinks]</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Files</span>
-                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/squid-voice-gateway.service</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/install.sh</li><li class="file-add"><span class="action-sym">+</span>  squid-voice-gateway/README.md</li></ul>
+                    <ul class="files-list"><li class="file-add"><span class="action-sym">+</span>  squid-gateway/squid-gateway.service</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/install.sh</li><li class="file-add"><span class="action-sym">+</span>  squid-gateway/README.md</li></ul>
                 </div>
                     
                 <div class="task-cell full-width snippet-block">
@@ -871,10 +871,10 @@ I[remote drops mid-stream] --> J[stop tee, keep other sinks]</pre>
                     
                 <div class="task-cell full-width">
                     <span class="cell-label">Acceptance Criteria</span>
-                    <ul class="acceptance-list"><li>systemctl enable --now squid-voice-gateway survives reboot headless</li><li>install.sh on a box missing Tailscale reports the gap and exits non-zero without installing anything</li><li>Unit list stays at four services total</li></ul>
+                    <ul class="acceptance-list"><li>systemctl enable --now squid-gateway survives reboot headless</li><li>install.sh on a box missing Tailscale reports the gap and exits non-zero without installing anything</li><li>Unit list stays at four services total</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ systemctl status squid-voice-gateway hex squid-tts squid-sponge</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ systemctl status squid-gateway hex squid-tts squid-sponge</span> </div>
             </div></div>
         </section>
         <section id="android-companion-client" class="milestone-section">
@@ -904,7 +904,7 @@ A[Pixel Watch — optional hold-to-talk] --> B[Wear Data Layer]
 B --> C[Phone app — Kotlin]
 D[AudioRecord mic] --> C
 C --> E[One WSS socket — tailnet IP]
-E --> F[squid-voice-gateway]
+E --> F[squid-gateway]
 F --> G[TTS audio frames back]
 G --> C
 C --> H[Playback]
@@ -950,7 +950,7 @@ C --> I[Foreground presentation service — explicit start/end]</pre>
                     <ul class="acceptance-list"><li>Press/release on phone produces transcript receipt in Squid-OS, phone screen off</li><li>TTS response audible on phone speaker within measured latency budget</li><li>App kill mid-recording → server cancels, nothing submitted</li></ul>
                 </div>
                 </div>
-                <div class="task-footer"><span class="task-verify">✔ adb logcat + journalctl -u squid-voice-gateway during 30-gesture run</span> </div>
+                <div class="task-footer"><span class="task-verify">✔ adb logcat + journalctl -u squid-gateway during 30-gesture run</span> </div>
             </div>
             <div class="task-card">
                 <div class="task-header">

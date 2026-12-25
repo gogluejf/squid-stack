@@ -8,7 +8,7 @@
 <rect x="460" y="80" width="200" height="70" rx="8" fill="#2a1f28" stroke="#3ef0ff" stroke-width="1.5"/><text x="560" y="105" text-anchor="middle" fill="#f4e8e0">🔊 Pane playback</text><text x="560" y="123" text-anchor="middle" fill="#a89aa2" font-size="10">TTS audio</text><text x="560" y="138" text-anchor="middle" fill="#a89aa2" font-size="10">via WebSocket</text>
 
 <!-- Gateway -->
-<rect x="60" y="200" width="560" height="75" rx="8" fill="#2a1f28" stroke="#f0c040" stroke-width="1.5"/><text x="340" y="220" text-anchor="middle" fill="#f4e8e0">squid-voice-gateway</text><text x="340" y="238" text-anchor="middle" fill="#a89aa2" font-size="10">:8820 · one WS per client</text><text x="340" y="253" text-anchor="middle" fill="#a89aa2" font-size="10">control (text frames) · audio tee (binary)</text><text x="340" y="268" text-anchor="middle" fill="#a89aa2" font-size="10">one capture at a time · presses chord</text>
+<rect x="60" y="200" width="560" height="75" rx="8" fill="#2a1f28" stroke="#f0c040" stroke-width="1.5"/><text x="340" y="220" text-anchor="middle" fill="#f4e8e0">squid-gateway</text><text x="340" y="238" text-anchor="middle" fill="#a89aa2" font-size="10">:8820 · one WS per client</text><text x="340" y="253" text-anchor="middle" fill="#a89aa2" font-size="10">control (text frames) · audio tee (binary)</text><text x="340" y="268" text-anchor="middle" fill="#a89aa2" font-size="10">one capture at a time · presses chord</text>
 
 <!-- Lines from pane buttons to gateway -->
 <line x1="120" y1="150" x2="120" y2="198" stroke="#f08912" stroke-width="1.5" marker-end="url(#arrow)"/>

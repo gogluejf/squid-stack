@@ -13,7 +13,7 @@ set -euo pipefail
 #                       [--with-tts|--no-tts]
 #
 # Defaults: --server --no-correction --no-tts
-#   server : hex + voice-gateway (+ optional squid-tts). No sponge/tray/hex-enter.
+#   server : hex + gateway (+ optional squid-tts). No sponge/tray/hex-enter.
 #   desktop: server set + sponge/tray/hex-enter (needs a graphical session).
 # Correction (--with-correction): Ollama + qwen3:1.7b + OpenCode serve.
 #   Hex shells out to the local OpenCode/Ollama stack to clean transcripts.
@@ -253,11 +253,11 @@ else
 fi
 
 # ─── 5b2. Voice gateway (all profiles; headless, no display) ────────────────
-if [ -f "$SCRIPT_DIR/squid-voice-gateway/install.sh" ]; then
-    bash "$SCRIPT_DIR/squid-voice-gateway/install.sh" || \
-        warn "squid-voice-gateway install failed — run manually: $SCRIPT_DIR/squid-voice-gateway/install.sh"
+if [ -f "$SCRIPT_DIR/squid-gateway/install.sh" ]; then
+    bash "$SCRIPT_DIR/squid-gateway/install.sh" || \
+        warn "squid-gateway install failed — run manually: $SCRIPT_DIR/squid-gateway/install.sh"
 else
-    warn "squid-voice-gateway/install.sh not found — skipping"
+    warn "squid-gateway/install.sh not found — skipping"
 fi
 
 # ─── 5c. squid-tts local TTS server (Pocket TTS, EN+FR) ─────────────────────

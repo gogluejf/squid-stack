@@ -68,7 +68,7 @@ def ping_gateway_tee(text: str):
                 chunk to the gateway /audio relay (one generation total).
     Any error (gateway down, timeout) degrades to tee=False: local speech
     is never blocked or broken by the remote path."""
-    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
+    url = os.environ.get('SQUID_GATEWAY_URL', 'http://127.0.0.1:8820')
     try:
         req = urllib.request.Request(
             f"{url}/tee",
@@ -85,7 +85,7 @@ def forward_chunk_to_gateway(chunk: bytes, sample_rate: int = SAMPLE_RATE):
     """Relay one PCM chunk to the gateway /audio endpoint (best effort).
     The sample rate rides in the header so the gateway can announce it once
     to the panes before the first chunk."""
-    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
+    url = os.environ.get('SQUID_GATEWAY_URL', 'http://127.0.0.1:8820')
     try:
         req = urllib.request.Request(
             f"{url}/audio", data=chunk,
@@ -99,7 +99,7 @@ def forward_chunk_to_gateway(chunk: bytes, sample_rate: int = SAMPLE_RATE):
 def end_gateway_tee(sample_rate: int = SAMPLE_RATE):
     """Signal the gateway that the relayed utterance is complete (best
     effort). The gateway broadcasts tts_done to listening panes."""
-    url = os.environ.get('VOICE_GATEWAY_URL', 'http://127.0.0.1:8820')
+    url = os.environ.get('SQUID_GATEWAY_URL', 'http://127.0.0.1:8820')
     try:
         req = urllib.request.Request(
             f"{url}/audio-end", data=b"",

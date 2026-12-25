@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""squid-voice-gateway CLI — thin wrapper over the gateway HTTP API.
+"""squid-gateway CLI — thin wrapper over the gateway HTTP API.
 
 Usage:
-  squid-voice-gw start     POST /start  (sponge begins capture)
-  squid-voice-gw stop      POST /stop   (sponge stops + delivers transcript)
-  squid-voice-gw status    GET  /status
-  squid-voice-gw health    GET  /health
+  squid-gw start     POST /start  (sponge begins capture)
+  squid-gw stop      POST /stop   (sponge stops + delivers transcript)
+  squid-gw status    GET  /status
+  squid-gw health    GET  /health
 
 Exit codes: 0 = ok, 1 = gateway error / not ok, 2 = unreachable.
 The deck server shells out to this so it never speaks HTTP to the
@@ -17,8 +17,8 @@ import sys
 import urllib.request
 import urllib.error
 
-HOST = os.environ.get('VOICE_GATEWAY_HOST', '127.0.0.1')
-PORT = os.environ.get('VOICE_GATEWAY_PORT', '8820')
+HOST = os.environ.get('SQUID_GATEWAY_HOST', '127.0.0.1')
+PORT = os.environ.get('SQUID_GATEWAY_PORT', '8820')
 TIMEOUT = 25.0  # stop can take a while (transcription + delivery)
 
 

@@ -25,10 +25,10 @@ fi
 command -v hex >/dev/null || warn "hex CLI not found on PATH — capture will fail until Hex is installed"
 command -v squid-os >/dev/null || warn "squid-os not found on PATH — delivery will fail until it is"
 
-install -Dm755 "$SCRIPT_DIR/squid_voice_gateway.py" "$HOME/.local/bin/squid_voice_gateway.py"
-install -Dm755 "$SCRIPT_DIR/squid-voice-gw" "$HOME/.local/bin/squid-voice-gw"
-install -Dm644 "$SCRIPT_DIR/squid-voice-gateway.service" "$HOME/.config/systemd/user/squid-voice-gateway.service"
+install -Dm755 "$SCRIPT_DIR/squid_gateway.py" "$HOME/.local/bin/squid_gateway.py"
+install -Dm755 "$SCRIPT_DIR/squid-gw" "$HOME/.local/bin/squid-gw"
+install -Dm644 "$SCRIPT_DIR/squid-gateway.service" "$HOME/.config/systemd/user/squid-gateway.service"
 systemctl --user daemon-reload
-systemctl --user enable --now squid-voice-gateway 2>/dev/null || \
-    warn "gateway failed to start — check: journalctl --user -u squid-voice-gateway"
-info "squid-voice-gateway installed (headless: no sponge, no display)"
+systemctl --user enable --now squid-gateway 2>/dev/null || \
+    warn "gateway failed to start — check: journalctl --user -u squid-gateway"
+info "squid-gateway installed (headless: no sponge, no display)"

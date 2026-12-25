@@ -45,7 +45,7 @@ addition, never the only route.
 | **Hex** | — | STT engine (external). Parakeet v3, 25 EU languages, Vulkan iGPU. |
 | **OpenCode + Ollama** | `systemd/` | Context-aware transcript correction. qwen3:1.7b on CPU. |
 | **squid-tts** | `squid-tts/` | TTS server. EN+FR resident in RAM, auto language detect, pluggable backend. → [its README](squid-tts/README.md) |
-| **squid-voice-gateway** | `squid-voice-gateway/` | Control plane: HTTP + WebSocket, streamed audio, TTS tee. → [its DESIGN.md](squid-voice-gateway/DESIGN.md) |
+| **squid-gateway** | `squid-gateway/` | Control plane: HTTP + WebSocket, streamed audio, TTS tee. → [its DESIGN.md](squid-gateway/DESIGN.md) |
 | **squid-sponge** | `squid-sponge/` | Desktop skin — hotkey capture and delivery. The proven path the others reuse. |
 | **hex-enter** | `hex-enter/` | Small daemon: presses Enter after each Hex dictation. |
 | **squid-tray** | `squid-tray/` | Top-bar icon; toggles the services above. |
@@ -120,7 +120,7 @@ restart.
 - Two live TUI instances → delivery refuses rather than guessing a target.
 - The sponge needs a graphical X11 session and `python3-xlib`.
 - `voice-core` is now implemented; a remote Android/phone client is still design-stage.
-- The gateway binds `0.0.0.0` by default (`VOICE_GATEWAY_HOST`); reach it over Tailscale, not the open internet.
+- The gateway binds `0.0.0.0` by default (`SQUID_GATEWAY_HOST`); reach it over Tailscale, not the open internet.
 
 ## Links
 

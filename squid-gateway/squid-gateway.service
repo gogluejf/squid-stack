@@ -1,24 +1,24 @@
-# squid-voice-gateway — remote voice control over voice-core (no sponge,
+# squid-gateway — remote voice control over voice-core (no sponge,
 # no display, no xdotool).
 #
 # Deploy (idempotent):
 #   pip install -e ../voice-core        # or install voice-core to ~/.local/share/voice-core
-#   install -Dm755 squid_voice_gateway.py ~/.local/bin/squid_voice_gateway.py
-#   install -Dm755 squid-voice-gw ~/.local/bin/squid-voice-gw
-#   install -Dm644 squid-voice-gateway.service ~/.config/systemd/user/squid-voice-gateway.service
+#   install -Dm755 squid_gateway.py ~/.local/bin/squid_gateway.py
+#   install -Dm755 squid-gw ~/.local/bin/squid-gw
+#   install -Dm644 squid-gateway.service ~/.config/systemd/user/squid-gateway.service
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now squid-voice-gateway
+#   systemctl --user enable --now squid-gateway
 
 [Unit]
-Description=squid-voice-gateway (remote voice control via voice-core)
+Description=squid-gateway (remote voice control via voice-core)
 After=network.target hex.service
 
 [Service]
 # Bind wide so the phone/LAN pane can reach it; access control is deferred to
-# bearer-token auth (DESIGN.md). Set VOICE_GATEWAY_HOST=127.0.0.1 for
+# bearer-token auth (DESIGN.md). Set SQUID_GATEWAY_HOST=127.0.0.1 for
 # loopback-only.
-Environment=VOICE_GATEWAY_HOST=0.0.0.0
-Environment=VOICE_GATEWAY_PORT=8820
+Environment=SQUID_GATEWAY_HOST=0.0.0.0
+Environment=SQUID_GATEWAY_PORT=8820
 # systemd's default PATH lacks ~/.local/bin — hex lives there, and
 # voice-core shells out to `hex`. Without this, transcription fails with
 # "No such file or directory: 'hex'".
@@ -26,7 +26,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Voice-core resolution: env override, then ~/.local/share/voice-core, then
 # the sibling checkout. Headless servers set VOICE_CORE_PATH if needed.
 #Environment=VOICE_CORE_PATH=%h/.local/share/voice-core
-ExecStart=%h/.local/bin/squid_voice_gateway.py
+ExecStart=%h/.local/bin/squid_gateway.py
 Restart=on-failure
 RestartSec=2
 

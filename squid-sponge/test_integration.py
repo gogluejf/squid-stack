@@ -152,10 +152,10 @@ class CaptureToQueueTests(IntegrationHarness):
     def test_happy_path_single_instance_accepted(self):
         self.live_socket('inst-a')
         label = self.finish_capture()
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         entries = self.read_outbox()
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['status'], 'queued')
+        self.assertEqual(entries[0]['status'], 'done')
         self.assertEqual(entries[0]['text'], 'integration transcript')
         # Exactly one send, targeted at the discovered instance, when=step,
         # transcript only on stdin (never argv).
@@ -167,13 +167,13 @@ class CaptureToQueueTests(IntegrationHarness):
         self.assertEqual(sends[0]['stdin'], 'integration transcript')
         self.assertNotIn('integration', ' '.join(argv))
         self.assertEqual(self.closed, 1)
-        self.assertIn('Queued', self.states)
+        self.assertIn('Done', self.states)
 
     def test_unicode_newline_reaches_gateway_intact(self):
         self.live_socket('inst-a')
         self.stop_result = (0, 'héllo — ünïcode ✓\nsecond line\n', '')
         label = self.finish_capture()
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         sends = [c for c in self.cli_calls() if 'send' in c['argv']]
         self.assertEqual(sends[0]['stdin'], 'héllo — ünïcode ✓\nsecond line')
 
@@ -188,7 +188,7 @@ class CaptureToQueueTests(IntegrationHarness):
 
     def test_uncertain_retry_same_id_then_receipt_confirms(self):
         """Send exits 1 (uncertain) every attempt; bounded retries reuse the
-        SAME id; the receipt query then confirms admission -> Queued."""
+        SAME id; the receipt query then confirms admission -> done."""
         self.live_socket('inst-a')
         # Force every send of this capture to be uncertain by patching the
         # client's send to report UNCERTAIN while recording the id.
@@ -201,11 +201,11 @@ class CaptureToQueueTests(IntegrationHarness):
         squid_client.send = flaky_send
         self.addCleanup(lambda: setattr(squid_client, 'send', real_send))
         label = self.deliver('flaky capture')
-        self.assertEqual(label, 'Queued')  # receipt query confirmed it
+        self.assertEqual(label, 'Done')  # receipt query confirmed it
         self.assertEqual(len(seen_ids), Delivery.MAX_ATTEMPTS)
         self.assertEqual(len(set(seen_ids)), 1, 'every retry reuses one stable id')
         entry = self.read_outbox()[0]
-        self.assertEqual(entry['status'], 'queued')
+        self.assertEqual(entry['status'], 'done')
         self.assertEqual(entry['request_id'], seen_ids[0])
         # Receipt query carried the same id through the real CLI.
         statuses = [c for c in self.cli_calls() if 'status' in c['argv']]
@@ -315,9 +315,9 @@ class LaunchWhenAbsentTests(IntegrationHarness):
         launch, wait_ready = self._controller_with_launch_seams(
             token='tok-new', ready=True)
         label = self.deliver('anyone there?', launch=launch, wait_ready=wait_ready)
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         entry = self.read_outbox()[0]
-        self.assertEqual(entry['status'], 'queued')
+        self.assertEqual(entry['status'], 'done')
         self.assertEqual(entry['text'], 'anyone there?')
         # The send went to the NEWLY launched instance token, with the
         # revalidated session, and the transcript stayed on stdin only.
@@ -392,11 +392,11 @@ class OutboxPersistenceTests(IntegrationHarness):
         self.outbox.write_text(json.dumps(legacy, ensure_ascii=False) + '\n')
         self.live_socket('inst-a')
         label = self.deliver('new capture')
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         entries = self.read_outbox()
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0], legacy, 'legacy line must survive byte-for-byte')
-        self.assertEqual(entries[1]['status'], 'queued')
+        self.assertEqual(entries[1]['status'], 'done')
 
     def test_outbox_file_is_private_0600(self):
         self.live_socket('inst-a')

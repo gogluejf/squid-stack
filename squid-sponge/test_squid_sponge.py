@@ -159,23 +159,24 @@ class DeliverTests(ControllerHarness):
         self.assertEqual(pre_entries[0]['request_id'], observed['request_id'])
         self.assertEqual(pre_entries[0]['text'], 'hello')
 
-    def test_accepted_marks_queued_and_closes(self):
+    def test_accepted_marks_done_and_closes(self):
         label = self.controller.deliver('hello world')
-        self.assertEqual(label, 'Queued')
-        entry = self.entry_by_status('queued')
+        self.assertEqual(label, 'Done')
+        entry = self.entry_by_status('done')
         self.assertEqual(entry['text'], 'hello world')
         self.assertEqual(self.closed, 1)
-        self.assertIn('Queued', self.states)
+        self.assertIn('Done', self.states)
         # Sent with when=step and the known session identity.
         self.assertEqual(self.client.sends[0]['when'], 'step')
         self.assertEqual(self.client.sends[0]['session'], 'sess-live')
 
-    def test_injected_marks_submitted(self):
+    def test_any_ack_marks_done(self):
+        # squid-os's receipt wording is its business; any OK is done.
         self.client.send_results = [(0, {'version': 1, 'status': 'injected',
                                          'session_id': 's'}, '')]
         label = self.controller.deliver('hi')
-        self.assertEqual(label, 'Submitted')
-        self.assertEqual(self.entry_by_status('submitted')['status'], 'submitted')
+        self.assertEqual(label, 'Done')
+        self.assertEqual(self.entry_by_status('done')['status'], 'done')
 
     def test_retry_uses_same_id_then_receipt_query(self):
         self.client.send_results = [
@@ -186,7 +187,7 @@ class DeliverTests(ControllerHarness):
         # stable id every send attempt used.
         self.client.status_result = (0, {'version': 1, 'status': 'accepted'}, '')
         label = self.controller.deliver('retry me')
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         ids = [s['request_id'] for s in self.client.sends]
         # 2 bounded send attempts; every one reuses the same id, and that id
         # is exactly the one persisted in the outbox entry — proving the
@@ -194,7 +195,7 @@ class DeliverTests(ControllerHarness):
         # attempts and the receipt query (no wrapper forcing it).
         self.assertEqual(len(ids), 3)
         self.assertEqual(len(set(ids)), 1, 'every attempt must reuse the same id')
-        entry = self.entry_by_status('queued')
+        entry = self.entry_by_status('done')
         self.assertEqual(ids[0], entry['request_id'])
 
     def test_uncertain_kept_visible_never_replayed(self):
@@ -224,7 +225,7 @@ class DeliverTests(ControllerHarness):
     def test_unicode_newline_roundtrip(self):
         text = 'héllo — ünïcode ✓\nsecond line\n'
         self.controller.deliver(text)
-        entry = self.entry_by_status('queued')
+        entry = self.entry_by_status('done')
         self.assertEqual(entry['text'], text.rstrip('\n'))
         # The transcript reaches the gateway with internal newlines intact;
         # only the single trailing newline is trimmed before submission.
@@ -251,7 +252,7 @@ class DeliverTests(ControllerHarness):
         """One live TUI: its instance id targets the session probe and send."""
         self.client.instances = ['tui-7']
         label = self.controller.deliver('hello')
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         self.assertEqual(len(self.client.sends), 1)
         self.assertEqual(self.client.sends[0]['instance'], 'tui-7')
 
@@ -273,7 +274,7 @@ class DeliverTests(ControllerHarness):
         to the NEW instance — transcript held in the outbox throughout."""
         self.client.instances = []
         label = self.controller.deliver('anyone there?')
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         # Exactly one launch, waited on its token, sent via deliver_and_launch.
         self.assertEqual(len(self.client.launch_calls), 1)
         self.assertEqual(self.client.ready_calls, ['tok-new'])
@@ -281,7 +282,7 @@ class DeliverTests(ControllerHarness):
         call = self.client.deliver_and_launch_calls[0]
         self.assertEqual(call['text'], 'anyone there?')
         self.assertEqual(call['session'], 'sess-live')
-        entry = self.entry_by_status('queued')
+        entry = self.entry_by_status('done')
         self.assertEqual(entry['request_id'], call['request_id'])
         self.assertIn('Starting Squid…', self.states)
         # No blind send() was attempted.
@@ -371,7 +372,7 @@ class PartialClientSeamTests(ControllerHarness):
         # No launch seams -> the zero-instance path must degrade to a plain
         # unscoped send (pre-3.2 behavior), never crash with NoneType.
         label = self.controller.deliver('orphan transcript')
-        self.assertEqual(label, 'Queued')
+        self.assertEqual(label, 'Done')
         self.assertEqual(len(self.client.deliver_and_launch_calls), 1)
         call = self.client.deliver_and_launch_calls[0]
         self.assertEqual(call['text'], 'orphan transcript')
@@ -434,8 +435,8 @@ class FinishCaptureTests(ControllerHarness):
         self.stop_result = (0, 'a normal sentence\n', '')
         core = self._core(); core.start()
         result = core.stop()
-        self.assertEqual(result.label, 'Queued')
-        self.assertEqual(self.entry_by_status('queued')['text'], 'a normal sentence')
+        self.assertEqual(result.label, 'Done')
+        self.assertEqual(self.entry_by_status('done')['text'], 'a normal sentence')
 
 
 class _R:
@@ -462,7 +463,7 @@ class LegacyOutboxTests(unittest.TestCase):
             self.assertIn(entry['status'], LEGACY_STATUSES)
 
     def test_update_does_not_touch_or_delete_legacy_entries(self):
-        updated = update_outbox('new-req-id', 'queued', '', self.outbox)
+        updated = update_outbox('new-req-id', 'done', '', self.outbox)
         self.assertFalse(updated)  # no matching new entry yet
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 2)
@@ -473,11 +474,11 @@ class LegacyOutboxTests(unittest.TestCase):
     def test_new_entry_update_preserves_legacy_lines(self):
         append_outbox({'timestamp': 1.0, 'request_id': 'new-req-id',
                                   'text': 'fresh', 'status': 'sending'}, self.outbox)
-        update_outbox('new-req-id', 'queued', '', self.outbox)
+        update_outbox('new-req-id', 'done', '', self.outbox)
         entries = read_outbox(self.outbox)
         self.assertEqual(len(entries), 3)
         by_id = {e.get('request_id'): e for e in entries if e.get('request_id')}
-        self.assertEqual(by_id['new-req-id']['status'], 'queued')
+        self.assertEqual(by_id['new-req-id']['status'], 'done')
         legacy = [e for e in entries if not e.get('request_id')]
         self.assertEqual([e['status'] for e in legacy],
                          ['pending-squid-delivery', 'x-events-sent'])

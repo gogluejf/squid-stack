@@ -17,8 +17,11 @@ from .delivery import (  # noqa: F401
     Delivery,
     append_outbox,
     update_outbox,
+    purge_outbox,
+    DEFAULT_OUTBOX,
     LEGACY_STATUSES,
     RETRYABLE_STATUSES,
+    TERMINAL_STATUSES,
 )
 from .hex_capture import (  # noqa: F401
     HexCapture,
@@ -34,6 +37,7 @@ from .coordinator import (  # noqa: F401
 __all__ = [
     'Coordinator', 'CaptureResult', 'CaptureError',
     'HexCapture', 'NO_SPEECH_EXIT', 'uses_custom_microphone',
-    'Delivery', 'append_outbox', 'update_outbox',
-    'LEGACY_STATUSES', 'RETRYABLE_STATUSES',
+    'Delivery', 'append_outbox', 'update_outbox', 'purge_outbox',
+    'DEFAULT_OUTBOX',
+    'LEGACY_STATUSES', 'RETRYABLE_STATUSES', 'TERMINAL_STATUSES',
 ]

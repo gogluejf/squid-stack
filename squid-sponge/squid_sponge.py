@@ -503,7 +503,7 @@ class Sponge:
         self.label.set_text('Sending…')
         # Delivery already happened inside core.stop(); just reflect the
         # label on the card and close.
-        self.label.set_text(result.label or 'Queued')
+        self.label.set_text(result.label or 'Done')
         print(f'Delivered: {result.label}', flush=True)
         self.close()
         return False

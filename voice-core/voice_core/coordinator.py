@@ -32,7 +32,7 @@ class CaptureError(Exception):
 class CaptureResult:
     """Outcome of stop()/transcribe_bytes()."""
     ok: bool
-    label: str = ''                 # 'Queued' / 'Submitted' / 'idle' / 'failed'
+    label: str = ''                 # 'done' / 'idle' / 'failed'
     transcript: str = ''
     error: str = ''
     receipt: object = field(default=None, repr=False)  # last delivery reply, if any
@@ -107,7 +107,8 @@ class Coordinator:
             return CaptureResult(ok=False, label='failed',
                                  error=stderr or f'exit {rc}')
         return self._deliver_text(stdout, attachments=attachments,
-                                  runtime_dir=runtime_dir, instance=instance)
+                                  runtime_dir=runtime_dir, instance=instance,
+                                  source='voice')
 
     def cancel(self):
         """Discard an in-flight live capture (best-effort, never raises)."""
@@ -154,11 +155,24 @@ class Coordinator:
             self.log('Empty transcript; closing')
             return CaptureResult(ok=True, label='idle')
         return self._deliver_text(text, attachments=attachments,
-                                  runtime_dir=runtime_dir, instance=instance)
+                                  runtime_dir=runtime_dir, instance=instance,
+                                  source='voice')
+
+    # -- typed text (no capture) ----------------------------------------------
+    def deliver_text(self, text, attachments=None, runtime_dir=None,
+                     instance=None, source='panel'):
+        """Deliver already-typed text — no Hex, no WAV.
+
+        Same delivery tail as voice (`_deliver_text`); only the source of
+        the text differs. `attachments` are already-resolved upload paths.
+        """
+        return self._deliver_text(text, attachments=attachments,
+                                  runtime_dir=runtime_dir, instance=instance,
+                                  source=source)
 
     # -- shared delivery tail --------------------------------------------------
     def _deliver_text(self, text, attachments=None, runtime_dir=None,
-                      instance=None):
+                      instance=None, source='voice'):
         if not text.strip():
             return CaptureResult(ok=True, label='idle')
         if not self.mode_check():
@@ -182,6 +196,7 @@ class Coordinator:
         if self.delivery is None:
             raise CaptureError('no delivery configured')
         label = self.delivery.deliver(text, runtime_dir=runtime_dir,
-                                      attachments=attachments, instance=instance)
+                                      attachments=attachments, instance=instance,
+                                      source=source)
         return CaptureResult(ok=label not in ('failed',),
                              label=label, transcript=text)

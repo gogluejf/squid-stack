@@ -8,7 +8,11 @@ a remote client, a phone, curl) dictate into Squid-OS:
     POST /stop           → hex dictation stop --print; transcript is
                            delivered to the live Squid-OS TUI via the
                            squid-os input gateway (voice-core pipeline)
+    POST /message        → typed text (+ optional attachment ids) delivered
+                           through the same pipeline, no Hex/WAV
     GET  /status         → {"state": "idle"|"recording", ...}
+    POST /outbox/purge   → drop terminal (done / rejected:*) outbox entries;
+                           {"dry_run": bool, "older_than": seconds}
 
 WS control channel ({"cmd":"start"|"stop"|"status"}) plus STREAMED audio:
 {"cmd":"stream_start"} begins a streamed capture (binary PCM frames are
@@ -65,9 +69,11 @@ for _vc in _VC_CANDIDATES:
     if _vc and Path(_vc).is_dir() and _vc not in sys.path:
         sys.path.insert(0, _vc)
 try:
-    from voice_core import Coordinator, CaptureError, Delivery, HexCapture
+    from voice_core import (Coordinator, CaptureError, Delivery, HexCapture,
+                            purge_outbox, DEFAULT_OUTBOX)
 except ImportError:  # pragma: no cover - voice-core not installed yet
     Coordinator = CaptureError = Delivery = HexCapture = None
+    purge_outbox = DEFAULT_OUTBOX = None
 
 # ── voice-core (single pipeline; no sponge, no xdotool) ─────────────────────
 # The gateway drives voice-core directly. /start -> Coordinator.start()
@@ -749,6 +755,75 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({'ok': True, 'deleted': removed})
             return
+        if path == '/outbox/purge':
+            # Drop terminal entries (done / rejected:*) from the voice-core
+            # outbox. Body: {"dry_run": bool, "older_than": seconds}.
+            # In-flight (sending / uncertain) and legacy entries are kept.
+            # A pre-purge backup is written to outbox.jsonl.<ts>.bak.
+            try:
+                length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(length) or b'{}')
+                if not isinstance(body, dict):
+                    raise ValueError('body must be an object')
+            except (json.JSONDecodeError, ValueError):
+                self._json({'ok': False, 'error': 'invalid JSON'}, 400)
+                return
+            dry_run = bool(body.get('dry_run', False))
+            older_than = body.get('older_than')
+            if older_than is not None and not isinstance(older_than, (int, float)):
+                self._json({'ok': False, 'error': 'older_than must be a number'}, 400)
+                return
+            if purge_outbox is None:
+                self._json({'ok': False, 'error': 'voice-core unavailable'}, 503)
+                return
+            result = purge_outbox(dry_run=dry_run, older_than=older_than)
+            print(f'{LOG_PREFIX}: outbox purge dry_run={dry_run} '
+                  f'older_than={older_than} -> {result}', flush=True)
+            self._json({'ok': True, 'dry_run': dry_run, **result})
+            return
+        if path == '/message':
+            # Typed text, no capture: resolve attachment ids from the
+            # upload store, then deliver through the shared voice-core
+            # tail (source='panel'). No Hex, no WAV, no capture state.
+            try:
+                length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(length) or b'{}')
+                if not isinstance(body, dict):
+                    raise ValueError('body must be an object')
+            except (json.JSONDecodeError, ValueError):
+                self._json({'ok': False, 'error': 'invalid JSON'}, 400)
+                return
+            text = str(body.get('text') or '').strip()
+            if not text:
+                self._json({'ok': False, 'error': 'empty text'}, 400)
+                return
+            atts = body.get('attachments')
+            if atts is not None and not isinstance(atts, list):
+                self._json({'ok': False, 'error': 'attachments must be a list'},
+                           400)
+                return
+            inst = body.get('instance')
+            if not isinstance(inst, str) or not inst.strip():
+                inst = None
+            if CORE is None:
+                self._json({'ok': False,
+                            'error': _CORE_ERROR or 'voice-core unavailable'},
+                           503)
+                return
+            uploads = UPLOADS.resolve(atts)
+            if atts and not uploads:
+                print(f'{LOG_PREFIX}: /message attachments listed '
+                      f'{len(atts)} id(s) but none found in upload store; '
+                      f'attaching nothing', flush=True)
+            try:
+                result = CORE.deliver_text(text, attachments=uploads,
+                                           instance=inst, source='panel')
+            except Exception as exc:  # noqa: BLE001
+                self._json({'ok': False, 'error': str(exc)}, 500)
+                return
+            self._json({'ok': result.ok, 'label': result.label,
+                        'text': result.transcript, 'error': result.error})
+            return
         if path == '/start':
             if CAPTURE.try_start():
                 self._json({'ok': True, 'state': 'recording'})
@@ -781,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f'{LOG_PREFIX}: listening on http://{HOST}:{PORT} '
-          f'(start/stop/status/health)', flush=True)
+          f'(start/stop/message/status/health/outbox-purge)', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -5,7 +5,7 @@ Pure stdlib, importable and testable without a live TUI. Talks to the
 `squid-os input ...` CLI: text goes on stdin only (Unicode/newline safe),
 replies are JSON on stdout, exit codes classify the outcome:
 
-    0  accepted / pending / injected / paused   -> delivery acknowledged
+    0  squid-os acked (any receipt status)      -> delivery acknowledged
     1  uncertain / unavailable                  -> retry with the SAME id
     2  permanent rejection                      -> do NOT retry
 
@@ -49,7 +49,7 @@ TERMINAL_CANDIDATES = (
 )
 
 # Exit-code classification
-OK = 0            # accepted / pending / injected / paused
+OK = 0            # squid-os acked (receipt status is squid-os's business)
 UNCERTAIN = 1     # timeout / unavailable — retry with the same id
 REJECTED = 2      # permanent rejection — never retry
 
@@ -167,12 +167,14 @@ def resolve_instance(instances):
 
 
 def send(text, request_id=None, when='step', session=None, instance=None,
-         source=SOURCE, timeout=DEFAULT_TIMEOUT):
+         source=None, timeout=DEFAULT_TIMEOUT):
     """Submit one transcript via `input send`. Text goes on stdin only.
 
     Returns (exit_code, reply, error). Never raises for protocol outcomes.
+    `source=None` falls back to the module default (voice).
     """
-    args = ['input', 'send', '--when', when, '--source', source, '--json']
+    args = ['input', 'send', '--when', when, '--source', source or SOURCE,
+            '--json']
     if request_id:
         args += ['--id', str(request_id)]
     if session:
@@ -362,7 +364,7 @@ def wait_for_ready(instance, probe=None, deadline=None, sleep=None,
 
 
 def deliver_and_launch(text, request_id, session=None, when='step',
-                       source=SOURCE, send=None, status_query=None,
+                       source=None, send=None, status_query=None,
                        timeout=DEFAULT_TIMEOUT):
     """Submit to an already-launched, ready instance with identity checks.
 

@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from voice_core import Coordinator, Delivery, HexCapture  # noqa: E402
+from voice_core import Coordinator, Delivery, HexCapture, purge_outbox  # noqa: E402
 from voice_core.hex_capture import NO_SPEECH_EXIT  # noqa: E402
 import fake_hex  # noqa: E402
 
@@ -54,9 +54,9 @@ class FakeClient:
         return 'sess-1'
 
     def send(self, text, request_id=None, when='step', session=None,
-             instance=None):
+             instance=None, source=None):
         self.sends.append({'text': text, 'request_id': request_id,
-                           'instance': instance})
+                           'instance': instance, 'source': source})
         return self.send_result
 
     def status(self, request_id=None, instance=None, timeout=None):
@@ -130,10 +130,10 @@ class TestDelivery(unittest.TestCase):
     def test_deliver_persists_before_send_and_queues(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = make_delivery(tmp)
-            self.assertEqual(d.deliver('hello'), 'Queued')
+            self.assertEqual(d.deliver('hello'), 'Done')
             entries = [json.loads(ln) for ln in
                        Path(tmp, 'outbox.jsonl').read_text().splitlines()]
-            self.assertEqual(entries[-1]['status'], 'queued')
+            self.assertEqual(entries[-1]['status'], 'done')
             self.assertEqual(d.client.sends[0]['text'], 'hello')
 
     def test_attach_consumes_first_and_refs_consumed_path(self):
@@ -165,7 +165,7 @@ class TestDelivery(unittest.TestCase):
             d.client.send_result = (FakeClient.UNCERTAIN, None, 'timeout')
             d.client.status_result = (0, {'version': 1, 'status': 'pending'}, '')
             label = d.deliver('retry me')
-            self.assertEqual(label, 'Queued')
+            self.assertEqual(label, 'Done')
             self.assertEqual(len(d.client.sends), Delivery.MAX_ATTEMPTS)
             self.assertEqual(len({s['request_id'] for s in d.client.sends}), 1)
 
@@ -175,7 +175,7 @@ class TestDeliveryInstancePin(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = make_delivery(tmp, client_kw={'instances': ('a', 'b')})
             # Two live instances would be ambiguous; a pin bypasses that.
-            self.assertEqual(d.deliver('pinned', instance='b'), 'Queued')
+            self.assertEqual(d.deliver('pinned', instance='b'), 'Done')
             self.assertEqual(d.client.sends[0]['text'], 'pinned')
 
     def test_unpinned_two_instances_still_ambiguous(self):
@@ -183,6 +183,59 @@ class TestDeliveryInstancePin(unittest.TestCase):
             d = make_delivery(tmp, client_kw={'instances': ('a', 'b')})
             self.assertEqual(d.deliver('unpinned'), 'failed')
             self.assertEqual(d.client.sends, [])
+
+
+class TestPurgeOutbox(unittest.TestCase):
+    def _write(self, tmp, entries):
+        p = Path(tmp, 'outbox.jsonl')
+        p.write_text(''.join(json.dumps(e, ensure_ascii=False) + '\n'
+                             for e in entries))
+        return p
+
+    def test_purges_terminal_keeps_inflight_and_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, [
+                {'request_id': 'a', 'status': 'done', 'text': 'x', 'timestamp': 1.0},
+                {'request_id': 'b', 'status': 'rejected:queue_full', 'text': 'y', 'timestamp': 2.0},
+                {'request_id': 'c', 'status': 'sending', 'text': 'z', 'timestamp': 3.0},
+                {'request_id': 'd', 'status': 'uncertain', 'text': 'w', 'timestamp': 4.0},
+                {'status': 'pending-squid-delivery', 'text': 'legacy'},
+            ])
+            self.assertEqual(purge_outbox(path=p), {'purged': 2, 'kept': 3})
+            remaining = [json.loads(l) for l in p.read_text().splitlines()]
+            self.assertEqual([e.get('request_id') for e in remaining],
+                             ['c', 'd', None])
+            self.assertTrue(list(Path(tmp).glob('outbox.jsonl.*.bak')),
+                            'pre-purge backup must exist')
+
+    def test_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, [
+                {'request_id': 'a', 'status': 'done', 'text': 'x', 'timestamp': 1.0},
+            ])
+            self.assertEqual(purge_outbox(path=p, dry_run=True),
+                             {'purged': 1, 'kept': 0})
+            self.assertEqual(len(p.read_text().splitlines()), 1)
+            self.assertEqual(list(Path(tmp).glob('*.bak')), [])
+
+    def test_older_than_filters_by_age(self):
+        import time as _time
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, [
+                {'request_id': 'old', 'status': 'done', 'text': 'x',
+                 'timestamp': _time.time() - 7200},
+                {'request_id': 'new', 'status': 'done', 'text': 'y',
+                 'timestamp': _time.time()},
+            ])
+            self.assertEqual(purge_outbox(path=p, older_than=3600),
+                             {'purged': 1, 'kept': 1})
+            self.assertEqual(
+                json.loads(p.read_text())['request_id'], 'new')
+
+    def test_missing_file_is_empty_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(purge_outbox(path=Path(tmp, 'nope.jsonl')),
+                             {'purged': 0, 'kept': 0})
 
 
 class TestCoordinator(unittest.TestCase):
@@ -256,6 +309,48 @@ class TestCoordinator(unittest.TestCase):
             self.assertIn('from stream', sent)
             self.assertIn('@file:', sent)
             self.assertFalse(upload.exists())  # consumed
+
+    def test_deliver_text_skips_hex_and_uses_panel_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('typed hello')
+            self.assertTrue(result.ok)
+            self.assertEqual(result.transcript, 'typed hello')
+            self.assertEqual(core.delivery.client.sends[0]['text'],
+                             'typed hello')
+            self.assertEqual(core.delivery.client.sends[0]['source'],
+                             'panel')
+
+    def test_deliver_text_with_attachment_refs_consumed_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            upload = Path(tmp, 'upload-7.png')
+            upload.write_bytes(b'x')
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('look at this', attachments=[upload])
+            self.assertTrue(result.ok)
+            sent = core.delivery.client.sends[0]['text']
+            self.assertIn('look at this ; Attachments: @file:', sent)
+            self.assertIn('consumed', sent)
+            self.assertFalse(upload.exists())  # consumed
+
+    def test_deliver_text_empty_is_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('   ')
+            self.assertEqual((result.ok, result.label), (True, 'idle'))
+            self.assertEqual(core.delivery.client.sends, [])
+
+    def test_voice_stop_still_uses_voice_source(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): (0, '', ''),
+            fake_hex.hex_dictation_stop_print(): (0, 'dictated', ''),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, runner)
+            core.start()
+            core.stop()
+            self.assertEqual(core.delivery.client.sends[0]['source'],
+                             'voice')
 
     def test_mode_changed_persists_and_does_not_deliver(self):
         runner = fake_hex.FakeRunner({

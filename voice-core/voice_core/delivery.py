@@ -24,6 +24,13 @@ from . import client
 LEGACY_STATUSES = {'x-events-sent', 'pending-squid-delivery'}
 # Statuses safe to retry with the SAME id (server-side dedup keeps them unique).
 RETRYABLE_STATUSES = {'sending', 'uncertain'}
+# Terminal statuses: delivery is finished (acked, or permanently rejected).
+# Only these may be purged — in-flight / unconfirmed entries stay for review.
+TERMINAL_STATUSES = {'done'}
+
+
+def _is_terminal(status):
+    return status in TERMINAL_STATUSES or str(status).startswith('rejected:')
 
 # State lives under voice-core's own namespace: both skins share it, and a
 # headless server has no sponge. (Legacy ~/.local/state/squid-sponge/outbox.jsonl
@@ -71,6 +78,48 @@ def update_outbox(request_id, status, error='', path=None):
         for line in lines:
             f.write(line + '\n')
     return updated
+
+
+def purge_outbox(path=None, dry_run=False, older_than=None):
+    """Drop terminal entries (done / rejected:*) from the outbox.
+
+    In-flight and unconfirmed entries (sending / uncertain) and legacy
+    entries without a request_id are never purged. `older_than` (seconds)
+    additionally requires the entry to be that old. Before rewriting,
+    the current file is rotated to `outbox.jsonl.<ts>.bak` (0600) so a
+    purge is reversible. Returns {'purged': N, 'kept': M} (dry_run:
+    counts only, nothing written).
+    """
+    path = Path(path) if path else DEFAULT_OUTBOX
+    if not path.exists():
+        return {'purged': 0, 'kept': 0}
+    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    now = time.time()
+    keep, purged = [], 0
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            keep.append(line)  # unparseable: never touch
+            continue
+        status = entry.get('status') if isinstance(entry, dict) else None
+        age_ok = older_than is None or \
+            (isinstance(entry.get('timestamp'), (int, float))
+             and now - entry['timestamp'] >= older_than)
+        if _is_terminal(status) and age_ok:
+            purged += 1
+        else:
+            keep.append(line)
+    if not dry_run and purged:
+        backup = path.with_name(f'{path.name}.{int(now)}.bak')
+        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(path.read_text())
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            for line in keep:
+                f.write(line + '\n')
+    return {'purged': purged, 'kept': len(keep)}
 
 
 class Delivery:
@@ -135,12 +184,14 @@ class Delivery:
 
     # -- delivery pipeline ---------------------------------------------------
     def deliver(self, text, runtime_dir=None, attachments=None, launch=None,
-                wait_ready=None, instance=None):
+                wait_ready=None, instance=None, source=None):
         """Deliver one finished transcript. Returns the final badge label.
 
         `instance` (a TUI instance id) pins the target explicitly — the CLI
         gets --instance and discovery is skipped. None = auto-discover:
-        single live instance wins, zero launches, 2+ is ambiguous."""
+        single live instance wins, zero launches, 2+ is ambiguous.
+        `source` is the provenance label passed to `input send --source`
+        (default: the client's voice default)."""
         text = text.rstrip('\n')
         if not text.strip():
             self.on_close()
@@ -170,7 +221,7 @@ class Delivery:
             return 'failed'
         if outcome != self.client.DISCOVER_OK:
             return self._launch_and_deliver(request_id, text, runtime_dir,
-                                            launch, wait_ready)
+                                            launch, wait_ready, source=source)
 
         self.on_state('Sending…')
 
@@ -184,7 +235,7 @@ class Delivery:
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
             code, reply, error = self.client.send(
                 text, request_id=request_id, when='step',
-                session=self.last_session, instance=instance)
+                session=self.last_session, instance=instance, source=source)
             if code == self.client.OK:
                 break
             if code == self.client.REJECTED:
@@ -200,7 +251,7 @@ class Delivery:
         return self._finalize(request_id, text, code, reply)
 
     def _launch_and_deliver(self, request_id, text, runtime_dir=None,
-                            launch=None, wait_ready=None):
+                            launch=None, wait_ready=None, source=None):
         """Zero live instances: serialized terminal launch, bounded readiness
         polling, session revalidation, then send to the new instance."""
         c = self.client
@@ -249,7 +300,7 @@ class Delivery:
         self.on_state('Sending…')
         try:
             code, reply, error = c.deliver_and_launch(
-                text, request_id=request_id, session=session)
+                text, request_id=request_id, session=session, source=source)
         except c.SessionMismatchError as exc:
             reason = 'session_changed'
             error = f'session changed after launch: {exc}; transcript kept for review'
@@ -264,22 +315,17 @@ class Delivery:
         return self._finalize(request_id, text, code, reply)
 
     def _finalize(self, request_id, text, code, reply):
-        reply = reply if isinstance(reply, dict) else {}
-        status_value = reply.get('status')
-        if code == self.client.OK and status_value in ('accepted', 'pending',
-                                                       'injected', 'paused'):
-            label = {'accepted': 'Queued', 'pending': 'Queued',
-                     'injected': 'Submitted', 'paused': 'Queued'}.get(
-                status_value, 'Queued')
-            detail = ''
-            if status_value == 'paused':
-                detail = 'queue paused'
-            self._update(request_id, label.lower(), detail)
-            self.log(f'{request_id}: {status_value} (session '
+        # Any OK code is an ack from squid-os. Voice-core does not care how
+        # squid-os stored / queued / injected it — received is received.
+        # The raw receipt status stays in the log only.
+        if code == self.client.OK:
+            reply = reply if isinstance(reply, dict) else {}
+            self._update(request_id, 'done')
+            self.log(f'{request_id}: {reply.get("status", "?")} (session '
                      f'{reply.get("session_id", "?")})')
-            self.on_state(label)
+            self.on_state('Done')
             self.on_close()
-            return label
+            return 'Done'
         if code == self.client.REJECTED:
             reason = reply.get('code') or (reply.get('message') or '').strip() \
                 or 'rejected'

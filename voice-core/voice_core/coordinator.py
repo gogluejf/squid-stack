@@ -84,7 +84,8 @@ class Coordinator:
             self.last_error = None
         return True
 
-    def stop(self, attachments=None, runtime_dir=None, instance=None):
+    def stop(self, attachments=None, runtime_dir=None, instance=None,
+             region=None):
         """Stop the live capture, then deliver the transcript.
 
         Returns a CaptureResult; raises CaptureError when not recording.
@@ -108,7 +109,7 @@ class Coordinator:
                                  error=stderr or f'exit {rc}')
         return self._deliver_text(stdout, attachments=attachments,
                                   runtime_dir=runtime_dir, instance=instance,
-                                  source='voice')
+                                  source='voice', region=region)
 
     def cancel(self):
         """Discard an in-flight live capture (best-effort, never raises)."""
@@ -120,7 +121,7 @@ class Coordinator:
 
     # -- file / streamed audio ----------------------------------------------
     def transcribe_bytes(self, wav_bytes, attachments=None, runtime_dir=None,
-                         instance=None):
+                         instance=None, region=None):
         """Transcribe an in-memory WAV (gateway stream) and deliver it.
 
         The WAV is written to a temp file for `hex transcribe` and deleted
@@ -156,23 +157,25 @@ class Coordinator:
             return CaptureResult(ok=True, label='idle')
         return self._deliver_text(text, attachments=attachments,
                                   runtime_dir=runtime_dir, instance=instance,
-                                  source='voice')
+                                  source='voice', region=region)
 
     # -- typed text (no capture) ----------------------------------------------
     def deliver_text(self, text, attachments=None, runtime_dir=None,
-                     instance=None, source='panel'):
+                     instance=None, source='panel', region=None):
         """Deliver already-typed text — no Hex, no WAV.
 
         Same delivery tail as voice (`_deliver_text`); only the source of
         the text differs. `attachments` are already-resolved upload paths.
+        `region` is panel-drawn geometry on the displayed image, attached
+        as JSON on the last line by Delivery.
         """
         return self._deliver_text(text, attachments=attachments,
                                   runtime_dir=runtime_dir, instance=instance,
-                                  source=source)
+                                  source=source, region=region)
 
     # -- shared delivery tail --------------------------------------------------
     def _deliver_text(self, text, attachments=None, runtime_dir=None,
-                      instance=None, source='voice'):
+                      instance=None, source='voice', region=None):
         if not text.strip():
             return CaptureResult(ok=True, label='idle')
         if not self.mode_check():
@@ -197,6 +200,6 @@ class Coordinator:
             raise CaptureError('no delivery configured')
         label = self.delivery.deliver(text, runtime_dir=runtime_dir,
                                       attachments=attachments, instance=instance,
-                                      source=source)
+                                      source=source, region=region)
         return CaptureResult(ok=label not in ('failed',),
                              label=label, transcript=text)

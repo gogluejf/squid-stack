@@ -282,13 +282,15 @@ class AudioIn:
             self._pcm.append(pcm)
             return True
 
-    def finish(self, attachments=None, instance=None):
+    def finish(self, attachments=None, instance=None, region=None):
         """Transcribe the accumulated WAV via voice-core, then deliver.
 
         `attachments` lists upload ids for THIS capture (resolved from the
         gateway's UploadStore, never a directory sweep). `instance` pins
-        the target TUI. Returns the reply dict with transcript + delivery
-        label; empty/short captures are a clean no-op.
+        the target TUI. `region` is panel-drawn geometry on the displayed
+        image, attached as JSON on the last line of the delivered text.
+        Returns the reply dict with transcript + delivery label;
+        empty/short captures are a clean no-op.
         """
         with self._lock:
             if not self.active:
@@ -314,7 +316,7 @@ class AudioIn:
                   f'but none found in upload store; attaching nothing',
                   flush=True)
         result = CORE.transcribe_bytes(wav_bytes(pcm), attachments=uploads,
-                                       instance=instance)
+                                       instance=instance, region=region)
         return {'ok': result.ok, 'captured': True,
                 'transcript': result.transcript,
                 'label': result.label, 'error': result.error}
@@ -499,7 +501,12 @@ def ws_handle_control(conn, cmd_obj):
         inst = cmd_obj.get('instance')
         if not isinstance(inst, str) or not inst.strip():
             inst = None
-        reply = AUDIO.finish(attachments=atts, instance=inst)
+        # Panel-drawn region: forward verbatim; voice-core validates
+        # shape (path/dims/outline >= 3 pts) and drops bad ones.
+        region = cmd_obj.get('region')
+        if not isinstance(region, dict):
+            region = None
+        reply = AUDIO.finish(attachments=atts, instance=inst, region=region)
         reply['cmd'] = 'stream_stop'
         return reply
     if cmd == 'stream_status':
@@ -819,8 +826,14 @@ class Handler(BaseHTTPRequestHandler):
                       f'{len(atts)} id(s) but none found in upload store; '
                       f'attaching nothing', flush=True)
             try:
+                # Panel-drawn region: forward verbatim; voice-core validates
+                # shape (path/dims/outline >= 3 pts) and drops bad ones.
+                region = body.get('region')
+                if not isinstance(region, dict):
+                    region = None
                 result = CORE.deliver_text(text, attachments=uploads,
-                                           instance=inst, source='panel')
+                                           instance=inst, source='panel',
+                                           region=region)
             except Exception as exc:  # noqa: BLE001
                 self._json({'ok': False, 'error': str(exc)}, 500)
                 return

@@ -184,21 +184,63 @@ class Delivery:
         # survive even for multiline messages.
         return f'{text.rstrip()} ; Attachments: {refs}'
 
+    def _attach_region(self, text, region):
+        """Append a panel-drawn region as compact JSON on the LAST line.
+
+        The region is `{'path', 'width', 'height', 'strokes', 'outline'}`:
+        `outline.points` are real-image pixels (pro-rata from the panel's
+        normalized strokes). Only valid shapes are attached: non-empty
+        path, positive dims, and an outline of >= 3 points. Invalid
+        regions are dropped (logged), never block delivery. `squid-os
+        input send` reads all of stdin, so a multiline body survives."""
+        try:
+            if not isinstance(region, dict):
+                return text
+            path = region.get('path')
+            width = region.get('width')
+            height = region.get('height')
+            outline = region.get('outline')
+            points = outline.get('points') if isinstance(outline, dict) else None
+            if (not isinstance(path, str) or not path.strip()
+                    or not isinstance(width, (int, float)) or width <= 0
+                    or not isinstance(height, (int, float)) or height <= 0
+                    or not isinstance(points, list) or len(points) < 3):
+                self.log('Region dropped: missing path/dims or outline < 3 points')
+                return text
+            payload = {
+                'path': path,
+                'width': width,
+                'height': height,
+                'strokes': region.get('strokes'),
+                'outline': outline,
+            }
+            self.log(f'Region attached: {path} {width}x{height} '
+                     f'({len(points)} outline points)')
+            return f'{text.rstrip()} ; Region: {json.dumps(payload, separators=(",", ":"))}'
+        except Exception as exc:  # noqa: BLE001 - region must never block delivery
+            self.log(f'Region dropped: {exc}')
+            return text
+
     # -- delivery pipeline ---------------------------------------------------
     def deliver(self, text, runtime_dir=None, attachments=None, launch=None,
-                wait_ready=None, instance=None, source=None):
+                wait_ready=None, instance=None, source=None, region=None):
         """Deliver one finished transcript. Returns the final badge label.
 
         `instance` (a TUI instance id) pins the target explicitly — the CLI
         gets --instance and discovery is skipped. None = auto-discover:
         single live instance wins, zero launches, 2+ is ambiguous.
         `source` is the provenance label passed to `input send --source`
-        (default: the client's voice default)."""
+        (default: the client's voice default). `region` (panel-drawn
+        geometry on the displayed image) is serialized as compact JSON on
+        the LAST line, after the attachment suffix, so multiline text
+        survives and the region rides along for a later edit/crop pass."""
         text = text.rstrip('\n')
         if not text.strip():
             self.on_close()
             return 'idle'
         text = self.attach(text, attachments)
+        if region:
+            text = self._attach_region(text, region)
         request_id = str(uuidlib.uuid4())
         # Persist BEFORE any send so a crash can never lose the capture.
         self._persist(request_id, text, 'sending')

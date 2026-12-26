@@ -356,6 +356,43 @@ class TestCoordinator(unittest.TestCase):
             self.assertTrue(sent.startswith('first\nsecond ; Attachments: @file:'))
             self.assertIn('consumed', sent)
 
+    def test_deliver_text_with_region_appended_as_json_on_last_line(self):
+        # Panel-drawn region: geometry (path + dims + outline in real
+        # pixels) is appended as compact JSON on the LAST line, after any
+        # attachment suffix; the body keeps its newlines.
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            region = {
+                'path': '/home/goglue/src/samples/assets/cat.png',
+                'width': 1368, 'height': 768,
+                'strokes': [{'width': 0.045,
+                             'points': [{'x': 0.1, 'y': 0.1},
+                                        {'x': 0.5, 'y': 0.5}]}],
+                'outline': {'points': [{'x': 100, 'y': 50},
+                                       {'x': 600, 'y': 400},
+                                       {'x': 200, 'y': 500}],
+                            'width': 1368, 'height': 768},
+            }
+            result = core.deliver_text('edit this\nsecond line',
+                                       region=region)
+            self.assertTrue(result.ok)
+            sent = core.delivery.client.sends[0]['text']
+            self.assertTrue(sent.startswith('edit this\nsecond line ; Region: {'))
+            payload = json.loads(sent.split(' ; Region: ', 1)[1])
+            self.assertEqual(payload['path'],
+                             '/home/goglue/src/samples/assets/cat.png')
+            self.assertEqual(payload['outline']['points'],
+                             [{'x': 100, 'y': 50}, {'x': 600, 'y': 400},
+                              {'x': 200, 'y': 500}])
+            self.assertEqual(payload['width'], 1368)
+
+    def test_deliver_text_invalid_region_dropped_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('hello', region={'path': 'x.png'})
+            self.assertTrue(result.ok)
+            self.assertEqual(core.delivery.client.sends[0]['text'], 'hello')
+
     def test_deliver_text_empty_is_idle(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = self._core(tmp, fake_hex.FakeRunner())

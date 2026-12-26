@@ -793,6 +793,9 @@ class Handler(BaseHTTPRequestHandler):
             except (json.JSONDecodeError, ValueError):
                 self._json({'ok': False, 'error': 'invalid JSON'}, 400)
                 return
+            # Typed text is multiline: trim only the OUTER whitespace so
+            # interior line feeds (Enter in the composer) survive. Voice
+            # transcripts stay one line, as before.
             text = str(body.get('text') or '').strip()
             if not text:
                 self._json({'ok': False, 'error': 'empty text'}, 400)

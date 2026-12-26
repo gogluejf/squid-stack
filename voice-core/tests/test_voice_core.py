@@ -333,6 +333,29 @@ class TestCoordinator(unittest.TestCase):
             self.assertIn('consumed', sent)
             self.assertFalse(upload.exists())  # consumed
 
+    def test_deliver_text_multiline_preserved(self):
+        # Panel composer: Enter = line feed, so a multiline message must
+        # reach the queue verbatim (no truncation at the first newline).
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('line one\nline two')
+            self.assertTrue(result.ok)
+            self.assertEqual(core.delivery.client.sends[0]['text'],
+                             'line one\nline two')
+
+    def test_deliver_text_multiline_with_attachment_refs_on_last_line(self):
+        # Attachment refs are appended to the LAST line only; the body keeps
+        # its newlines.
+        with tempfile.TemporaryDirectory() as tmp:
+            upload = Path(tmp, 'upload-9.png')
+            upload.write_bytes(b'x')
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('first\nsecond', attachments=[upload])
+            self.assertTrue(result.ok)
+            sent = core.delivery.client.sends[0]['text']
+            self.assertTrue(sent.startswith('first\nsecond ; Attachments: @file:'))
+            self.assertIn('consumed', sent)
+
     def test_deliver_text_empty_is_idle(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = self._core(tmp, fake_hex.FakeRunner())

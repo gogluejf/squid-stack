@@ -178,8 +178,10 @@ class Delivery:
                 consumed_paths.append(u)  # fall back to in-place path
         refs = ' '.join(f'@file:{p}' for p in consumed_paths)
         self.log(f'Attached {len(consumed_paths)} upload(s) to transcript')
-        # ONE line only: `squid-os input send` reads a single line from
-        # stdin — a newline would truncate the refs off the message.
+        # The refs stay on the LAST line of the message (one line only for
+        # the attachment suffix): interior newlines in typed text are kept,
+        # and `squid-os input send` now reads all of stdin, so the refs
+        # survive even for multiline messages.
         return f'{text.rstrip()} ; Attachments: {refs}'
 
     # -- delivery pipeline ---------------------------------------------------

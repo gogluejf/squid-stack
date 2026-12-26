@@ -187,35 +187,44 @@ class Delivery:
     def _attach_region(self, text, region):
         """Append a panel-drawn region as compact JSON on the LAST line.
 
-        The region is `{'path', 'width', 'height', 'strokes', 'outline'}`:
-        `outline.points` are real-image pixels (pro-rata from the panel's
-        normalized strokes). Only valid shapes are attached: non-empty
-        path, positive dims, and an outline of >= 3 points. Invalid
-        regions are dropped (logged), never block delivery. `squid-os
-        input send` reads all of stdin, so a multiline body survives."""
+        The region is `{'specId', 'path', 'width', 'height', 'strokes',
+        'outlines'}`: one entry per frame, `outlines` holds ONE polygon
+        per stroke (real-image pixels, pro-rata from the panel's
+        normalized strokes) — disjoint second draws keep their own
+        polygons. `outline` (singular, union) is still accepted for
+        older panels. Only valid shapes are attached: non-empty path,
+        positive dims, and >= 1 outline of >= 3 points. Invalid regions
+        are dropped (logged), never block delivery. `squid-os input
+        send` reads all of stdin, so a multiline body survives."""
         try:
             if not isinstance(region, dict):
                 return text
             path = region.get('path')
             width = region.get('width')
             height = region.get('height')
-            outline = region.get('outline')
-            points = outline.get('points') if isinstance(outline, dict) else None
+            outlines = region.get('outlines')
+            if outlines is None and isinstance(region.get('outline'), dict):
+                outlines = [region['outline']]
+            def valid_outline(o):
+                pts = o.get('points') if isinstance(o, dict) else None
+                return isinstance(pts, list) and len(pts) >= 3
             if (not isinstance(path, str) or not path.strip()
                     or not isinstance(width, (int, float)) or width <= 0
                     or not isinstance(height, (int, float)) or height <= 0
-                    or not isinstance(points, list) or len(points) < 3):
+                    or not isinstance(outlines, list)
+                    or not any(valid_outline(o) for o in outlines)):
                 self.log('Region dropped: missing path/dims or outline < 3 points')
                 return text
             payload = {
+                'specId': region.get('specId'),
                 'path': path,
                 'width': width,
                 'height': height,
                 'strokes': region.get('strokes'),
-                'outline': outline,
+                'outlines': outlines,
             }
             self.log(f'Region attached: {path} {width}x{height} '
-                     f'({len(points)} outline points)')
+                     f'({len(outlines)} outline(s))')
             return f'{text.rstrip()} ; Region: {json.dumps(payload, separators=(",", ":"))}'
         except Exception as exc:  # noqa: BLE001 - region must never block delivery
             self.log(f'Region dropped: {exc}')

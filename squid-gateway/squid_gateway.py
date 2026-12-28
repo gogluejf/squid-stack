@@ -46,11 +46,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # ── config ───────────────────────────────────────────────────────────────────
-# Bind address. Default 0.0.0.0 so the gateway is reachable from the LAN and
-# tailnet (phone pane). Access control is deferred to bearer-token auth (see
-# DESIGN.md) — on a trusted home/tailnet network this is acceptable interim.
-# Override with SQUID_GATEWAY_HOST (e.g. 127.0.0.1 for loopback-only).
-HOST = os.environ.get('SQUID_GATEWAY_HOST', '0.0.0.0')
+# Bind address. Default loopback-only: remote access goes through an SSH
+# tunnel (ssh -L 8820:localhost:8820), so the gateway never accepts a
+# direct connection from the LAN or tailnet. There is no auth on the
+# endpoints — the tunnel is the perimeter. Override with
+# SQUID_GATEWAY_HOST only if you add real authentication.
+HOST = os.environ.get('SQUID_GATEWAY_HOST', '127.0.0.1')
 PORT = int(os.environ.get('SQUID_GATEWAY_PORT', '8820'))
 STOP_TIMEOUT = 20        # ceiling for `hex dictation stop --print` (s)
 START_TIMEOUT = 15       # ceiling for `hex dictation start` (s)
@@ -502,7 +503,7 @@ def ws_handle_control(conn, cmd_obj):
         if not isinstance(inst, str) or not inst.strip():
             inst = None
         # Panel-drawn region: forward verbatim; voice-core validates
-        # shape (path/dims/outline >= 3 pts) and drops bad ones.
+        # shape (path + >= 1 stroke of >= 2 points) and drops bad ones.
         region = cmd_obj.get('region')
         if not isinstance(region, dict):
             region = None
@@ -766,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
             # Drop terminal entries (done / rejected:*) from the voice-core
             # outbox. Body: {"dry_run": bool, "older_than": seconds}.
             # In-flight (sending / uncertain) and legacy entries are kept.
-            # A pre-purge backup is written to outbox.jsonl.<ts>.bak.
+            # A purge is permanent: no backup copy is kept.
             try:
                 length = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(length) or b'{}')
@@ -827,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
                       f'attaching nothing', flush=True)
             try:
                 # Panel-drawn region: forward verbatim; voice-core validates
-                # shape (path/dims/outline >= 3 pts) and drops bad ones.
+                # shape (path + >= 1 stroke of >= 2 points) and drops bad ones.
                 region = body.get('region')
                 if not isinstance(region, dict):
                     region = None

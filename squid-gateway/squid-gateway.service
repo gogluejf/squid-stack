@@ -14,10 +14,10 @@ Description=squid-gateway (remote voice control via voice-core)
 After=network.target hex.service
 
 [Service]
-# Bind wide so the phone/LAN pane can reach it; access control is deferred to
-# bearer-token auth (DESIGN.md). Set SQUID_GATEWAY_HOST=127.0.0.1 for
-# loopback-only.
-Environment=SQUID_GATEWAY_HOST=0.0.0.0
+# Loopback-only. Remote access goes through an SSH tunnel
+# (ssh -L 8820:localhost:8820 ...); the endpoints have no auth, so the
+# tunnel is the perimeter. Do not widen this without real authentication.
+Environment=SQUID_GATEWAY_HOST=127.0.0.1
 Environment=SQUID_GATEWAY_PORT=8820
 # systemd's default PATH lacks ~/.local/bin — hex lives there, and
 # voice-core shells out to `hex`. Without this, transcription fails with

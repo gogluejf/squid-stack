@@ -205,8 +205,8 @@ class TestPurgeOutbox(unittest.TestCase):
             remaining = [json.loads(l) for l in p.read_text().splitlines()]
             self.assertEqual([e.get('request_id') for e in remaining],
                              ['c', 'd', None])
-            self.assertTrue(list(Path(tmp).glob('outbox.jsonl.*.bak')),
-                            'pre-purge backup must exist')
+            self.assertEqual(list(Path(tmp).glob('*.bak')), [],
+                             'purge must not keep a backup copy')
 
     def test_dry_run_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

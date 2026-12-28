@@ -85,9 +85,8 @@ def purge_outbox(path=None, dry_run=False, older_than=None):
 
     In-flight and unconfirmed entries (sending / uncertain) and legacy
     entries without a request_id are never purged. `older_than` (seconds)
-    additionally requires the entry to be that old. Before rewriting,
-    the current file is rotated to `outbox.jsonl.<ts>.bak` (0600) so a
-    purge is reversible. Returns {'purged': N, 'kept': M} (dry_run:
+    additionally requires the entry to be that old. A purge is permanent:
+    no backup copy is kept. Returns {'purged': N, 'kept': M} (dry_run:
     counts only, nothing written).
     """
     path = Path(path) if path else DEFAULT_OUTBOX
@@ -111,10 +110,6 @@ def purge_outbox(path=None, dry_run=False, older_than=None):
         else:
             keep.append(line)
     if not dry_run and purged:
-        backup = path.with_name(f'{path.name}.{int(now)}.bak')
-        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            f.write(path.read_text())
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w') as f:
             for line in keep:

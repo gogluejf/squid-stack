@@ -615,26 +615,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.handle_one_request()
 
     def _json(self, obj, code=200):
+        # No CORS: the only browser path is the Vite dev proxy (/gw → :8820,
+        # same-origin). A request carrying an Origin header is a direct
+        # cross-origin call from another page — refuse it outright.
+        if self.headers.get('Origin') is not None:
+            self.send_response(403)
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            self.wfile.write(b'cross-origin requests refused')
+            return
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
-        # CORS: the panel UI (Vite :5173) posts uploads directly here.
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods',
-                         'GET, POST, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers',
-                         'Content-Type, X-Upload-Id, X-Filename')
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
+        # No CORS preflight handling: same-origin (proxy) calls never send
+        # one, and a browser Origin header is refused by _json anyway.
         self.send_response(204)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods',
-                         'GET, POST, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers',
-                         'Content-Type, X-Upload-Id, X-Filename')
         self.end_headers()
 
     def _ws_worker(self, conn):
@@ -645,6 +645,9 @@ class Handler(BaseHTTPRequestHandler):
             self._ws_done.set()
 
     def do_DELETE(self):
+        if self.headers.get('Origin') is not None:
+            self._json({'error': 'cross-origin requests refused'}, 403)
+            return
         # Only /uploads/<uid> is deletable; everything else is 405.
         if not self.path.split('?')[0].startswith('/uploads/'):
             self._json({'error': 'method not allowed'}, 405)
@@ -652,6 +655,12 @@ class Handler(BaseHTTPRequestHandler):
         self.do_POST()
 
     def do_GET(self):
+        # Origin gate first (same as _json): a browser Origin header means a
+        # direct cross-origin call — refuse before any handler, including
+        # the WS upgrade below. The Vite proxy forwards without Origin.
+        if self.headers.get('Origin') is not None:
+            self._json({'error': 'cross-origin requests refused'}, 403)
+            return
         path = self.path.split('?')[0]
         # WebSocket upgrade → hijack the connection into the WS loop.
         if (path == '/ws'
@@ -678,6 +687,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({'error': 'not found'}, 404)
 
     def do_POST(self):
+        if self.headers.get('Origin') is not None:
+            self._json({'error': 'cross-origin requests refused'}, 403)
+            return
         path = self.path.split('?')[0]
         if path == '/tee':
             # Option A (single generation): the say CLI asks FIRST whether

@@ -71,10 +71,12 @@ for _vc in _VC_CANDIDATES:
         sys.path.insert(0, _vc)
 try:
     from voice_core import (Coordinator, CaptureError, Delivery, HexCapture,
-                            purge_outbox, DEFAULT_OUTBOX)
+                            purge_outbox, STATE_DIR, DEFAULT_OUTBOX,
+                            DEFAULT_CONSUMED)
 except ImportError:  # pragma: no cover - voice-core not installed yet
     Coordinator = CaptureError = Delivery = HexCapture = None
-    purge_outbox = DEFAULT_OUTBOX = None
+    STATE_DIR = Path.home() / '.local' / 'state' / 'squid-gateway'
+    DEFAULT_OUTBOX = DEFAULT_CONSUMED = None
 
 # ── voice-core (single pipeline; no sponge, no xdotool) ─────────────────────
 # The gateway drives voice-core directly. /start -> Coordinator.start()
@@ -211,8 +213,8 @@ class UploadStore:
     """
 
     def __init__(self, root=None):
-        self.root = Path(root) if root else \
-            Path.home() / '.local' / 'state' / 'squid-gateway' / 'uploads'
+        # Same state root as voice-core's outbox/consumed: STATE_DIR.
+        self.root = Path(root) if root else STATE_DIR / 'uploads'
         self._lock = threading.Lock()
 
     def save(self, uid, filename, data: bytes):

@@ -32,11 +32,15 @@ TERMINAL_STATUSES = {'done'}
 def _is_terminal(status):
     return status in TERMINAL_STATUSES or str(status).startswith('rejected:')
 
-# State lives under voice-core's own namespace: both skins share it, and a
-# headless server has no sponge. (Legacy ~/.local/state/squid-sponge/outbox.jsonl
-# entries are still readable by update_outbox when an explicit path is given.)
-DEFAULT_OUTBOX = Path.home() / '.local/state/voice-core/outbox.jsonl'
-DEFAULT_CONSUMED = Path.home() / '.local/state/voice-core/consumed'
+# One state root for every skin: ~/.local/state/squid-gateway/
+# (uploads/, consumed/, outbox.jsonl). voice-core is the shared delivery
+# pipeline; the gateway, sponge and any headless host write the same
+# outbox. (Legacy ~/.local/state/voice-core/ and
+# ~/.local/state/squid-sponge/outbox.jsonl entries are still readable by
+# update_outbox when an explicit path is given.)
+STATE_DIR = Path.home() / '.local/state/squid-gateway'
+DEFAULT_OUTBOX = STATE_DIR / 'outbox.jsonl'
+DEFAULT_CONSUMED = STATE_DIR / 'consumed'
 
 
 def append_outbox(entry, path=None):

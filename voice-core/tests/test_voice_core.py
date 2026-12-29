@@ -13,7 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from voice_core import Coordinator, Delivery, HexCapture, purge_outbox  # noqa: E402
+from voice_core import (Coordinator, Delivery, HexCapture, purge_outbox,  # noqa: E402
+                        STATE_DIR, DEFAULT_OUTBOX, DEFAULT_CONSUMED)
 from voice_core.hex_capture import NO_SPEECH_EXIT  # noqa: E402
 import fake_hex  # noqa: E402
 
@@ -236,6 +237,20 @@ class TestPurgeOutbox(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(purge_outbox(path=Path(tmp, 'nope.jsonl')),
                              {'purged': 0, 'kept': 0})
+
+
+class TestStatePaths(unittest.TestCase):
+    """All skins share one state root: ~/.local/state/squid-gateway/."""
+
+    def test_defaults_live_under_squid_gateway(self):
+        self.assertEqual(STATE_DIR, Path.home() / '.local/state/squid-gateway')
+        self.assertEqual(DEFAULT_OUTBOX, STATE_DIR / 'outbox.jsonl')
+        self.assertEqual(DEFAULT_CONSUMED, STATE_DIR / 'consumed')
+
+    def test_delivery_defaults_to_shared_state(self):
+        d = Delivery()
+        self.assertEqual(d.outbox_path, DEFAULT_OUTBOX)
+        self.assertEqual(d.consumed_dir, DEFAULT_CONSUMED)
 
 
 class TestCoordinator(unittest.TestCase):

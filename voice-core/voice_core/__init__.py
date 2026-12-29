@@ -18,7 +18,9 @@ from .delivery import (  # noqa: F401
     append_outbox,
     update_outbox,
     purge_outbox,
+    STATE_DIR,
     DEFAULT_OUTBOX,
+    DEFAULT_CONSUMED,
     LEGACY_STATUSES,
     RETRYABLE_STATUSES,
     TERMINAL_STATUSES,
@@ -38,6 +40,6 @@ __all__ = [
     'Coordinator', 'CaptureResult', 'CaptureError',
     'HexCapture', 'NO_SPEECH_EXIT', 'uses_custom_microphone',
     'Delivery', 'append_outbox', 'update_outbox', 'purge_outbox',
-    'DEFAULT_OUTBOX',
+    'STATE_DIR', 'DEFAULT_OUTBOX', 'DEFAULT_CONSUMED',
     'LEGACY_STATUSES', 'RETRYABLE_STATUSES', 'TERMINAL_STATUSES',
 ]

@@ -357,21 +357,16 @@ class TestCoordinator(unittest.TestCase):
             self.assertIn('consumed', sent)
 
     def test_deliver_text_with_region_appended_as_json_on_last_line(self):
-        # Panel-drawn region: geometry (path + dims + outline in real
-        # pixels) is appended as compact JSON on the LAST line, after any
-        # attachment suffix; the body keeps its newlines.
+        # Strokes-only region: {path, strokes} appended as compact JSON
+        # on the LAST line, after any attachment suffix; body newlines
+        # kept. No outlines/dims/specId.
         with tempfile.TemporaryDirectory() as tmp:
             core = self._core(tmp, fake_hex.FakeRunner())
             region = {
                 'path': '/home/goglue/src/samples/assets/cat.png',
-                'width': 1368, 'height': 768,
-                'strokes': [{'width': 0.045,
+                'strokes': [{'id': 0, 'width': 0.045,
                              'points': [{'x': 0.1, 'y': 0.1},
                                         {'x': 0.5, 'y': 0.5}]}],
-                'outline': {'points': [{'x': 100, 'y': 50},
-                                       {'x': 600, 'y': 400},
-                                       {'x': 200, 'y': 500}],
-                            'width': 1368, 'height': 768},
             }
             result = core.deliver_text('edit this\nsecond line',
                                        region=region)
@@ -379,40 +374,25 @@ class TestCoordinator(unittest.TestCase):
             sent = core.delivery.client.sends[0]['text']
             self.assertTrue(sent.startswith('edit this\nsecond line ; Region: {'))
             payload = json.loads(sent.split(' ; Region: ', 1)[1])
-            self.assertEqual(payload['path'],
-                             '/home/goglue/src/samples/assets/cat.png')
-            # Legacy singular `outline` is normalised to `outlines[]`.
-            self.assertEqual(payload['outlines'][0]['points'],
-                             [{'x': 100, 'y': 50}, {'x': 600, 'y': 400},
-                              {'x': 200, 'y': 500}])
-            self.assertEqual(payload['width'], 1368)
+            self.assertEqual(payload, region)
 
-    def test_deliver_text_with_multiple_outlines_kept(self):
-        # Two disjoint draws on the same image: one outline per stroke.
+    def test_deliver_text_multiple_strokes_kept(self):
+        # Two disjoint draws on the same image: every stroke rides along.
         with tempfile.TemporaryDirectory() as tmp:
             core = self._core(tmp, fake_hex.FakeRunner())
             region = {
-                'specId': 'frame-uuid-1',
                 'path': '/home/goglue/src/samples/assets/cat.png',
-                'width': 1368, 'height': 768,
-                'strokes': [],
-                'outlines': [
-                    {'points': [{'x': 100, 'y': 50}, {'x': 600, 'y': 400},
-                                {'x': 200, 'y': 500}],
-                     'width': 1368, 'height': 768},
-                    {'points': [{'x': 900, 'y': 100}, {'x': 1200, 'y': 300},
-                                {'x': 1000, 'y': 600}],
-                     'width': 1368, 'height': 768},
+                'strokes': [
+                    {'id': 0, 'width': 0.09, 'points': [{'x': 0.1, 'y': 0.1}, {'x': 0.4, 'y': 0.4}]},
+                    {'id': 1, 'width': 0.09, 'points': [{'x': 0.6, 'y': 0.6}, {'x': 0.9, 'y': 0.9}]},
                 ],
             }
             result = core.deliver_text('two regions', region=region)
             self.assertTrue(result.ok)
             sent = core.delivery.client.sends[0]['text']
             payload = json.loads(sent.split(' ; Region: ', 1)[1])
-            self.assertEqual(payload['specId'], 'frame-uuid-1')
-            self.assertEqual(len(payload['outlines']), 2)
-            self.assertEqual(payload['outlines'][1]['points'][0],
-                             {'x': 900, 'y': 100})
+            self.assertEqual(len(payload['strokes']), 2)
+            self.assertEqual(payload['strokes'][1]['id'], 1)
 
     def test_deliver_text_invalid_region_dropped_not_fatal(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for stack-core: HexCapture, Delivery, Coordinator.
+"""Tests for squid-core: HexCapture, Delivery, Coordinator.
 
 Headless-safe: fake Hex runner + fake squid-os client, no display, no
 microphone, no real binaries.
@@ -13,9 +13,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from stack_core import (Coordinator, Delivery, HexCapture, purge_outbox,  # noqa: E402
+from squid_core import (Coordinator, Delivery, HexCapture, purge_outbox,  # noqa: E402
                         STATE_DIR, DEFAULT_OUTBOX, DEFAULT_CONSUMED)
-from stack_core.hex_capture import NO_SPEECH_EXIT  # noqa: E402
+from squid_core.hex_capture import NO_SPEECH_EXIT  # noqa: E402
 import fake_hex  # noqa: E402
 
 
@@ -141,7 +141,7 @@ class TestHexCapture(unittest.TestCase):
         # **kwargs, so every HexCapture call passing timeout= crashed with
         # "multiple values for keyword argument 'timeout'".
         import subprocess
-        from stack_core.hex_capture import _default_runner
+        from squid_core.hex_capture import _default_runner
         try:
             _default_runner(['false'], timeout=5)
         except TypeError as e:

@@ -1,7 +1,7 @@
 # squid-gateway — design
 
 Status: designed, not implemented. 2026-11-21.
-Location: squid-stack repository; new service folder `squid-gateway/`, new shared lib `stack-core/`.
+Location: squid-stack repository; new service folder `squid-gateway/`, new shared lib `squid-core/`.
 Provenance: the capture-coordinator rules (ownership, leases, idempotency, security) come from the earlier companion design (2026-11-17, since removed). Watch/phone/laptop become just clients of one gateway. No separate bridge project.
 
 ## Goal
@@ -19,7 +19,7 @@ Three existing units stay (`hex.service`, `squid-tts.service`, `squid-sponge.ser
 ## Non-negotiables
 
 - **Thin orchestrator, never an audio processor.** The gateway moves bytes between endpoints and calls two engines. No DSP, no resampling, no mixing inside it. The moment it does audio math, it becomes the monster service.
-- **No duplicated pipeline.** Hex capture + Squid-OS delivery live in exactly one place (`stack-core`). Sponge and gateway are thin skins. Divergent delivery logic = lost or double-delivered transcripts.
+- **No duplicated pipeline.** Hex capture + Squid-OS delivery live in exactly one place (`squid-core`). Sponge and gateway are thin skins. Divergent delivery logic = lost or double-delivered transcripts.
 - **Sponge keeps working unchanged** on the desktop. The gateway is its server twin, not a replacement. Same delivery semantics, different trigger (network vs keyboard), different mic (virtual vs physical).
 - **Loopback/tailnet only.** Nothing binds wide open. Tailscale is the exposure story; tokens are the identity story.
 
@@ -27,14 +27,14 @@ Three existing units stay (`hex.service`, `squid-tts.service`, `squid-sponge.ser
 
 ```
 squid-stack/
-├── stack-core/                  ← NEW shared library (pip-installable, no squid- prefix)
+├── squid-core/                  ← NEW shared library (pip-installable, no squid- prefix)
 │   ├── hex_capture.py           ← hex dictation start/stop --print, transcript handling
 │   ├── delivery.py              ← from squid_client.py: gateway delivery, outbox, retry rules
 │   ├── coordinator.py           ← capture ownership state machine
 │   └── config.py                ← mode files, hot-reload pattern
 │
-├── squid-sponge/                ← desktop skin (exists, refactored to import stack-core)
-│   └── main.py                  ← X11 chord poll + GTK tray → calls stack-core
+├── squid-sponge/                ← desktop skin (exists, refactored to import squid-core)
+│   └── main.py                  ← X11 chord poll + GTK tray → calls squid-core
 │
 ├── squid-gateway/         ← NEW server skin
 │   ├── squid_gateway.py   ← WS listener + PipeWire link + TTS tee + control channel
@@ -50,7 +50,7 @@ squid-stack/
 |---|---|---|
 | `hex.service` (`hex service`) | STT engine, headless mode | exists |
 | `squid-tts.service` | TTS engine (Pocket default, Supertonic alt) | exists |
-| `squid-sponge.service` | desktop hotkey path | exists, refactored onto stack-core |
+| `squid-sponge.service` | desktop hotkey path | exists, refactored onto squid-core |
 | `squid-gateway.service` | the server bridge | **the only new one** |
 
 Why squid-tts stays a separate service: heavy (models resident in RAM), useful standalone, loopback HTTP is free. The gateway talks to it over `127.0.0.1:8811`; if that's down, TTS routes degrade to an error event, STT still works.
@@ -60,7 +60,7 @@ Why squid-tts stays a separate service: heavy (models resident in RAM), useful s
 Hex has no "ingest this stream" API, but `hex devices` enumerates ALL ALSA/PipeWire capture sources. So:
 
 1. Gateway creates/links a **PipeWire virtual source** (null sink ↔ virtual source via `pw-link`, or in-process PipeWire client).
-2. One-time setup: Hex's microphone setting points at the virtual source (`~/.local/share/hex/settings.json`). Sponge already detects this case ("Voice glow unavailable: Hex uses a custom microphone") — same detection lives in stack-core.
+2. One-time setup: Hex's microphone setting points at the virtual source (`~/.local/share/hex/settings.json`). Sponge already detects this case ("Voice glow unavailable: Hex uses a custom microphone") — same detection lives in squid-core.
 3. Remote PCM arrives over WS → gateway pipes it into the virtual source → `hex dictation start/stop --print` transcribes it like a real mic.
 
 Batch fallback: `hex transcribe file.wav --json` for chunk-based clients that prefer file semantics. Stateless, scriptable, per-call model/language. Not the primary path, always available.
@@ -105,7 +105,7 @@ The socket being open IS the "remote is listening" registration. App killed → 
 
 ### Capture ownership
 
-- Coordinator state machine in stack-core: `idle → starting → recording → stopping → transcribing → submitting → accepted/error`; cancel explicit. Serialized transitions.
+- Coordinator state machine in squid-core: `idle → starting → recording → stopping → transcribing → submitting → accepted/error`; cancel explicit. Serialized transitions.
 - **One recording at a time per Hex instance.** Second controller gets `busy`. Hex's own recording lock is the backstop — sponge hotkey and phone triggering simultaneously serialize correctly by construction.
 - **Lease**: proposed 5 s, renewed 1 s while held, LAPTOP monotonic time. Expiry during recording → CANCEL and discard; never auto-submit partial speech. Max recording 120 s configurable.
 - **Idempotency**: every command carries `capture_id` + `command_id` + sequence. Duplicate command returns existing result; changed payload with same ID rejects. Stop/cancel before start leaves a short-lived tombstone so a late start cannot begin recording.
@@ -162,19 +162,19 @@ squid-gateway/
   squid_gateway.py
   install.sh               ← checks deps: hex, pipewire, tailscale, squid-tts reachable
   squid-gateway.service
-stack-core/
+squid-core/
   pyproject.toml
-  stack_core/...
+  squid_core/...
   tests/                   ← fake-hex-CLI tests first (no mic, no display)
 ```
 
 - `install.sh` reports missing prerequisites (hex, PipeWire, Tailscale, squid-tts health) and never silently sudo-installs or exposes ports.
-- stack-core installs locally (`pip install ../stack-core` or uv workspace). Sponge's systemd unit gains the dependency; behavior unchanged.
+- squid-core installs locally (`pip install ../squid-core` or uv workspace). Sponge's systemd unit gains the dependency; behavior unchanged.
 - Tests: fake-hex-CLI harness covers coordinator states, idempotency, lease expiry, outbox semantics BEFORE any real-device work. Real-device pass (phone over Tailscale, screen off) is the final gate.
 
 ## Implementation sequence / stop gates
 
-1. **stack-core extraction** — sponge runs on it, zero behavior change, fake-CLI tests green. Gate: sponge dictation works identically after refactor.
+1. **squid-core extraction** — sponge runs on it, zero behavior change, fake-CLI tests green. Gate: sponge dictation works identically after refactor.
 2. **Gateway skeleton** — WS listener, token auth, control channel, coordinator wired to fake Hex. Gate: two fake clients, one wins the lock, the other gets `busy`; idempotency holds.
 3. **Virtual-mic path** — PipeWire link + Hex pointed at virtual source; real audio in, real transcript out, delivered to Squid-OS. Gate: speak into a test client → receipt in Squid-OS; sponge still works in parallel.
 4. **TTS routing** — tee to remote, routes setting + per-client policy, guard rails. Gate: `both`/`remote`/`speaker` all verified; dropped remote doesn't kill local.

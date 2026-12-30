@@ -4,3 +4,4 @@ voice_core.egg-info/
 __pycache__/
 *.pyc
 stack_core.egg-info/
+squid_core.egg-info/

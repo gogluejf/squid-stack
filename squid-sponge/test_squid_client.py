@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'stack-core'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'squid-core'))
 import squid_client  # noqa: E402
 
 FAKE_CLI = '''#!/usr/bin/env python3

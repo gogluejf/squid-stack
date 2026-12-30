@@ -33,9 +33,9 @@ def _is_terminal(status):
     return status in TERMINAL_STATUSES or str(status).startswith('rejected:')
 
 # One state root for every skin: ~/.local/state/squid-gateway/
-# (uploads/, consumed/, outbox.jsonl). stack-core is the shared delivery
+# (uploads/, consumed/, outbox.jsonl). squid-core is the shared delivery
 # pipeline; the gateway, sponge and any headless host write the same
-# outbox. (Legacy ~/.local/state/stack-core/ and
+# outbox. (Legacy ~/.local/state/squid-core/ and
 # ~/.local/state/squid-sponge/outbox.jsonl entries are still readable by
 # update_outbox when an explicit path is given.)
 STATE_DIR = Path.home() / '.local/state/squid-gateway'

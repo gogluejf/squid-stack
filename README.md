@@ -82,8 +82,8 @@ WS   /ws                     {"cmd":"start"|"stop"|"status"|"speak"
 ```
 
 Streamed mic audio (WS binary frames) is accumulated into a WAV and transcribed by
-stack-core's `hex transcribe` — the gateway deliberately calls no STT or delivery code
-of its own; both live in stack-core, shared with squid-sponge.
+squid-core's `hex transcribe` — the gateway deliberately calls no STT or delivery code
+of its own; both live in squid-core, shared with squid-sponge.
 
 **Attachments and regions** — the same two payloads ride on `/message` and on WS
 `stream_stop`. Files are uploaded first, then referenced by id; regions ride inline.
@@ -109,7 +109,7 @@ server's `/answer`, which forwards to this endpoint instead of shelling out.
 `attachments` lists only upload ids for *this* capture (missing ids are skipped, never
 swept from the store). Delivered files are moved to `~/.local/state/squid-gateway/consumed/`
 and appended as ` ; Attachments: @file:<path>` on the last line. A `region` is validated
-in stack-core (non-empty `path` + ≥1 stroke with ≥2 points); invalid ones are dropped,
+in squid-core (non-empty `path` + ≥1 stroke with ≥2 points); invalid ones are dropped,
 never block delivery. Valid ones are appended as ` ; Region: {…}` (compact JSON) on the
 last line — strokes only, normalized coordinates; the consumer reads the image's
 dimensions from `path` and rasterizes the strokes itself.
@@ -161,7 +161,7 @@ restart.
 
 - Two live TUI instances → delivery refuses rather than guessing a target.
 - The sponge needs a graphical X11 session and `python3-xlib`.
-- `stack-core` is now implemented; a remote Android/phone client is still design-stage.
+- `squid-core` is now implemented; a remote Android/phone client is still design-stage.
 - The gateway binds `0.0.0.0` by default (`SQUID_GATEWAY_HOST`); reach it over Tailscale, not the open internet.
 
 ## Links

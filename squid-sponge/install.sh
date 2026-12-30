@@ -31,16 +31,16 @@ if ! python3 -c "import Xlib" >/dev/null 2>&1; then
     warn "  sudo apt install python3-xlib"
 fi
 
-# stack-core is the shared pipeline (Hex + delivery). Sponge is now a thin
+# squid-core is the shared pipeline (Hex + delivery). Sponge is now a thin
 # skin over it; install it first (editable install from the sibling checkout).
-VC_DIR="$SCRIPT_DIR/../stack-core"
+VC_DIR="$SCRIPT_DIR/../squid-core"
 if [ -f "$VC_DIR/pyproject.toml" ]; then
-    if ! python3 -c "import stack_core" 2>/dev/null; then
-        info "Installing stack-core..."
-        python3 -m pip install --user --break-system-packages -e "$VC_DIR" ||             die "stack-core install failed"
+    if ! python3 -c "import squid_core" 2>/dev/null; then
+        info "Installing squid-core..."
+        python3 -m pip install --user --break-system-packages -e "$VC_DIR" ||             die "squid-core install failed"
     fi
 else
-    die "stack-core not found at $VC_DIR"
+    die "squid-core not found at $VC_DIR"
 fi
 
 echo "→ Installing squid-sponge..."

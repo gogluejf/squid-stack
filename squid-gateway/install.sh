@@ -7,19 +7,19 @@ die()  { echo "✘ $*" >&2; exit 1; }
 
 command -v python3 >/dev/null || die "python3 not found"
 
-# stack-core: installable package (Hex + delivery + coordinator). The gateway
+# squid-core: installable package (Hex + delivery + coordinator). The gateway
 # is a skin over it; no sponge, no X11, no xdotool needed.
-VC_DIR="$SCRIPT_DIR/../stack-core"
+VC_DIR="$SCRIPT_DIR/../squid-core"
 if [ -f "$VC_DIR/pyproject.toml" ]; then
-    if python3 -c "import stack_core" 2>/dev/null; then
-        info "stack-core already importable"
+    if python3 -c "import squid_core" 2>/dev/null; then
+        info "squid-core already importable"
     else
-        info "Installing stack-core..."
+        info "Installing squid-core..."
         python3 -m pip install --user -e "$VC_DIR" || \
-            die "stack-core install failed (python3 -m pip install --user -e $VC_DIR)"
+            die "squid-core install failed (python3 -m pip install --user -e $VC_DIR)"
     fi
 else
-    die "stack-core not found at $VC_DIR"
+    die "squid-core not found at $VC_DIR"
 fi
 
 command -v hex >/dev/null || warn "hex CLI not found on PATH — capture will fail until Hex is installed"

@@ -3,10 +3,10 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stack-core"
+name = "squid-core"
 version = "0.1.0"
 description = "Shared voice pipeline: Hex STT, Squid-OS delivery, capture coordination"
 requires-python = ">=3.10"
 
 [tool.setuptools.packages.find]
-include = ["stack_core*"]
+include = ["squid_core*"]

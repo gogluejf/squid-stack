@@ -1,4 +1,4 @@
-"""Fake Hex CLI for stack-core tests — scripted, no real `hex` binary.
+"""Fake Hex CLI for squid-core tests — scripted, no real `hex` binary.
 
 FakeRunner maps argv tuples to (rc, stdout, stderr) responses and records
 every call, so tests can assert exactly what the adapter invoked.

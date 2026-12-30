@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'stack-core'))
-import squid_sponge  # noqa: E402  (skin; imports stack_core)
-from stack_core import Delivery, Coordinator, HexCapture, NO_SPEECH_EXIT  # noqa: E402
-from stack_core import LEGACY_STATUSES, append_outbox, update_outbox  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'squid-core'))
+import squid_sponge  # noqa: E402  (skin; imports squid_core)
+from squid_core import Delivery, Coordinator, HexCapture, NO_SPEECH_EXIT  # noqa: E402
+from squid_core import LEGACY_STATUSES, append_outbox, update_outbox  # noqa: E402
 
 
 class FakeClient:
@@ -392,7 +392,7 @@ class PartialClientSeamTests(ControllerHarness):
 
 
 class FinishCaptureTests(ControllerHarness):
-    """Coordinator.stop() against a fake Hex runner (stack-core lifecycle)."""
+    """Coordinator.stop() against a fake Hex runner (squid-core lifecycle)."""
 
     def _core(self):
         stop_rc = self.stop_result[0]

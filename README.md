@@ -1,12 +1,13 @@
 # squid-stack
 
-**Your voice is a first-class input to your OS.** squid-stack is the voice companion for
-[Squid-OS](https://github.com/gogluejf/squid-os) — hold a hotkey, speak, and command your entire
-machine without ever leaving what you're doing. Paired with **OS-Voice** on the Squid-OS side,
-the loop closes: you talk, the harness acts, and it talks back.
+**Your voice, your files, and your media are first-class inputs to your OS.** squid-stack is the
+input companion for [Squid-OS](https://github.com/gogluejf/squid-os) — hold a hotkey, speak, and
+command your entire machine without ever leaving what you're doing, or attach a file or draw on an
+image and let the same pipeline carry it in. Paired with **OS-Voice** on the Squid-OS side, the
+loop closes: you talk, the harness acts, and it talks back.
 
-No cloud. No API keys. No accounts. Every byte of speech is captured, transcribed, synthesized
-and reasoned about on your own hardware, under systemd, surviving reboots.
+No cloud. No API keys. No accounts. Every byte of speech, file, and image is captured, transcribed,
+synthesized and reasoned about on your own hardware, under systemd, surviving reboots.
 
 What makes it more than a dictation script is the loop it closes. Speech becomes text, text
 becomes an instruction to the OS, the OS acts, and the result is spoken back — with the same
@@ -15,7 +16,7 @@ never duplicated between them.
 
 ## Architecture
 
-![Voice Flow](docs/voice-flow.svg)
+![Squid-Stack Flow](docs/squid-stack-flow.svg)
 
 The full loop: capture paths, STT, transcript correction, delivery into Squid-OS, and speech
 out. Solid lines are the live path, dashed ones conditional.
@@ -56,21 +57,57 @@ sponge and the gateway are skins over it.
 
 ## Surfaces
 
-**Desktop** — hold **Ctrl+Shift+Space**, speak, release. `hex-enter` fires the confirming
-Enter; `squid-tray` toggles things from the top bar.
+**Desktop** — hold **Ctrl+Shift+Super** (squid-sponge's default chord, hot-reloadable via
+`~/.config/squid-sponge/hotkey`), speak, release. The transcript is delivered to the live TUI.
+`squid-tray` switches the desktop mode from the top bar: OFF / ENTER (hex-enter fires the
+confirming Enter after each dictation) / SQUID (sponge).
 
 **Server / remote** — the gateway on `:8820`:
 
 ```
-POST /start · /stop          drive dictation
-GET  /status · /health       state and readiness
-POST /tee                    listen-check + TTS tee on an HTTP ping
-WS   /ws                     {"cmd":"start"|"stop"|"status"|"stream_start"|"stream_stop"}
-POST /audio · /audio-end     streamed PCM → WAV → sponge inbox
+POST /start · /stop          drive live-mic dictation (Hex dictation start / stop --print)
+GET  /status · /health       capture state and readiness
+POST /tee                    listen-check + announce TTS to open WS clients
+POST /audio · /audio-end     TTS-out relay: squid-tts-say forwards PCM chunks
+                             to WS listeners, then signals tts_done
+POST /uploads                store an attachment file (X-Upload-Id + X-Filename)
+DELETE /uploads/<uid>        remove a stored attachment
+POST /message                typed text → delivery, no Hex/WAV
+                             (attachments + optional region; source='panel')
+POST /outbox/purge           drop terminal outbox entries (dry_run / older_than)
+WS   /ws                     {"cmd":"start"|"stop"|"status"|"speak"
+                             |"stream_start"|"stream_stop"|"stream_status"}
+                             binary frames = streamed mic PCM (48 kHz s16le)
 ```
 
-Streamed audio is transcribed by sponge through its own pipeline — the gateway deliberately
-calls no STT and no delivery code of its own.
+Streamed mic audio (WS binary frames) is accumulated into a WAV and transcribed by
+voice-core's `hex transcribe` — the gateway deliberately calls no STT or delivery code
+of its own; both live in voice-core, shared with squid-sponge.
+
+**Attachments and regions** — the same two payloads ride on `/message` and on WS
+`stream_stop`. Files are uploaded first, then referenced by id; regions ride inline.
+A **region** is an identified part of an image that already exists on the host machine —
+drawn in the Panel ([squid-panel](https://github.com/gogluejf/squid-panel)) over a displayed
+image, sent as freehand strokes in normalized coordinates, not an uploaded file.
+
+```
+POST /uploads   raw bytes, headers: X-Upload-Id: <uid>, X-Filename: <name>  (max 10 MB)
+POST /message   {"text": "...", "attachments": ["<uid>", ...],
+                 "region": {"path": "/abs/path.png",
+                            "strokes": [{"id": 0, "width": 0.045,
+                                         "points": [{"x": 0.1, "y": 0.1}, ...]}]},
+                 "instance": "<tui-id>"}          # instance optional
+WS  stream_stop  {"cmd": "stream_stop", "attachments": ["<uid>", ...],
+                  "region": { ... same shape ... }, "instance": "<tui-id>"}
+```
+
+`attachments` lists only upload ids for *this* capture (missing ids are skipped, never
+swept from the store). Delivered files are moved to `~/.local/state/squid-gateway/consumed/`
+and appended as ` ; Attachments: @file:<path>` on the last line. A `region` is validated
+in voice-core (non-empty `path` + ≥1 stroke with ≥2 points); invalid ones are dropped,
+never block delivery. Valid ones are appended as ` ; Region: {…}` (compact JSON) on the
+last line — strokes only, normalized coordinates; the consumer reads the image's
+dimensions from `path` and rasterizes the strokes itself.
 
 **Speaking** — `squid-tts-say "bonjour"` on a laptop, or let the gateway tee it out to
 connected listeners.

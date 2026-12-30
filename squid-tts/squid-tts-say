@@ -321,7 +321,16 @@ def cmd_status(args):
     print(f"  fallback: {data.get('default_language')}")
 
 
+VERSION = "1.0.0"
+
 def main():
+    # --version is top-level (not a say flag): answer before the implicit
+    # "say" injection below, which would make argparse reject it.
+    # --version only: -v is --voice, so a bare -v with no value must fall
+    # through to argparse's "expected one argument" error, not report version.
+    if "--version" in sys.argv[1:]:
+        print(f"squid-tts-say {VERSION}")
+        return
     # Intercept BEFORE argparse: if no known subcommand appears among the
     # leading flags/words, "say" was implied (squid-tts-say -v x hello ==
     # squid-tts-say say -v x hello). Scan to the first non-flag token.
@@ -356,7 +365,7 @@ def main():
     p_say = sub.add_parser("say", help="speak text (default when no subcommand)")
     p_say.add_argument("text", nargs="*", help="text to speak")
     p_say.add_argument("--stdin", action="store_true", help="read text from stdin")
-    p_say.add_argument("-v", "--voice", help="voice name (see `voices`)")
+    p_say.add_argument("-v", "--voice", help="voice name (see `voices`) — -v is voice, --version is version")
     p_say.add_argument("-l", "--language", default="auto",
                        help="auto | en | fr (default: auto)")
     p_say.add_argument("-o", "--output", help="save WAV to FILE instead of playing")

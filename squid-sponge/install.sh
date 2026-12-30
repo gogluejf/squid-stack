@@ -19,11 +19,8 @@ SQUID_OS_BIN="${SQUID_OS_BIN:-}"
 if [ -z "$SQUID_OS_BIN" ]; then
     SQUID_OS_BIN="$(command -v squid-os || true)"
 fi
-if [ -z "$SQUID_OS_BIN" ] && [ -x /home/goglue/src/squid-os/bin/squid-os ]; then
-    SQUID_OS_BIN=/home/goglue/src/squid-os/bin/squid-os
-fi
 [ -n "$SQUID_OS_BIN" ] && [ -x "$SQUID_OS_BIN" ] \
-    || die "squid-os binary not resolvable — delivery requires the 'squid-os input' CLI"
+    || die "squid-os not found on PATH — install it first (make install in ~/src/squid-os)"
 
 if ! python3 -c "import Xlib" >/dev/null 2>&1; then
     warn "python3-xlib missing — the sponge needs it to watch keys."

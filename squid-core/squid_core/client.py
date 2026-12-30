@@ -60,11 +60,11 @@ DISCOVER_AMBIGUOUS = 'ambiguous'
 
 
 def default_bin():
-    """Resolve the squid-os binary: PATH first, then the known source build."""
+    """Resolve the squid-os binary on PATH only — never a hardcoded path."""
     found = shutil.which('squid-os')
     if found:
         return found
-    return '/home/goglue/src/squid-os/bin/squid-os'
+    raise FileNotFoundError('squid-os not found on PATH')
 
 
 BIN = os.environ.get('SQUID_OS_BIN') or default_bin()

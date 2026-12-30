@@ -176,3 +176,14 @@ restart.
 Rejected alternatives (Nov 7 session): Whisper large-v3 (~3 GB, slower) and Qwen 2.5 7B
 (~4.7 GB, overkill for sentence cleanup). The 22.04 → 24.04 upgrade was driven entirely by
 glibc and Hex.
+
+## License
+
+[MIT License](LICENSE).
+
+## Trademarks
+
+See [TRADEMARKS.md](TRADEMARKS.md) — the "Squid" / "Squid Stack" name and
+logo are trademarks of Jean-Francois Rene. The MIT License does not grant
+permission to use the name or logo for forks, commercial products, or
+redistributed products without prior written permission.

@@ -56,7 +56,7 @@ class FakeClient:
 
     def send(self, text, request_id=None, when='step', session=None,
              instance=None, source=None):
-        self.sends.append({'text': text, 'request_id': request_id,
+        self.sends.append({'text': text, 'request_id': request_id, 'when': when,
                            'instance': instance, 'source': source})
         return self.send_result
 
@@ -364,7 +364,18 @@ class TestCoordinator(unittest.TestCase):
             self.assertEqual(core.delivery.client.sends[0]['source'],
                              'panel')
 
-    def test_deliver_text_with_attachment_refs_consumed_path(self):
+    def test_deliver_text_when_turn_passes_through(self):
+        # Question answers queue after the current turn (when='turn');
+        # typed text defaults to 'step'. The boundary must reach the CLI.
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            result = core.deliver_text('answer', when='turn')
+            self.assertTrue(result.ok)
+            self.assertEqual(core.delivery.client.sends[0]['when'], 'turn')
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, fake_hex.FakeRunner())
+            core.deliver_text('typed')
+            self.assertEqual(core.delivery.client.sends[0]['when'], 'step')
         with tempfile.TemporaryDirectory() as tmp:
             upload = Path(tmp, 'upload-7.png')
             upload.write_bytes(b'x')

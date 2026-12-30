@@ -161,7 +161,7 @@ class Coordinator:
 
     # -- typed text (no capture) ----------------------------------------------
     def deliver_text(self, text, attachments=None, runtime_dir=None,
-                     instance=None, source='panel', region=None):
+                     instance=None, source='panel', region=None, when='step'):
         """Deliver already-typed text — no Hex, no WAV.
 
         Same delivery tail as voice (`_deliver_text`); only the source of
@@ -171,11 +171,11 @@ class Coordinator:
         """
         return self._deliver_text(text, attachments=attachments,
                                   runtime_dir=runtime_dir, instance=instance,
-                                  source=source, region=region)
+                                  source=source, region=region, when=when)
 
     # -- shared delivery tail --------------------------------------------------
     def _deliver_text(self, text, attachments=None, runtime_dir=None,
-                      instance=None, source='voice', region=None):
+                      instance=None, source='voice', region=None, when='step'):
         if not text.strip():
             return CaptureResult(ok=True, label='idle')
         if not self.mode_check():
@@ -200,6 +200,6 @@ class Coordinator:
             raise CaptureError('no delivery configured')
         label = self.delivery.deliver(text, runtime_dir=runtime_dir,
                                       attachments=attachments, instance=instance,
-                                      source=source, region=region)
+                                      source=source, region=region, when=when)
         return CaptureResult(ok=label not in ('failed',),
                              label=label, transcript=text)

@@ -216,7 +216,8 @@ class Delivery:
 
     # -- delivery pipeline ---------------------------------------------------
     def deliver(self, text, runtime_dir=None, attachments=None, launch=None,
-                wait_ready=None, instance=None, source=None, region=None):
+                wait_ready=None, instance=None, source=None, region=None,
+                when='step'):
         """Deliver one finished transcript. Returns the final badge label.
 
         `instance` (a TUI instance id) pins the target explicitly — the CLI
@@ -258,7 +259,8 @@ class Delivery:
             return 'failed'
         if outcome != self.client.DISCOVER_OK:
             return self._launch_and_deliver(request_id, text, runtime_dir,
-                                            launch, wait_ready, source=source)
+                                            launch, wait_ready, source=source,
+                                            when=when)
 
         self.on_state('Sending…')
 
@@ -271,7 +273,7 @@ class Delivery:
         code = self.client.UNCERTAIN
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
             code, reply, error = self.client.send(
-                text, request_id=request_id, when='step',
+                text, request_id=request_id, when=when,
                 session=self.last_session, instance=instance, source=source)
             if code == self.client.OK:
                 break
@@ -288,7 +290,8 @@ class Delivery:
         return self._finalize(request_id, text, code, reply)
 
     def _launch_and_deliver(self, request_id, text, runtime_dir=None,
-                            launch=None, wait_ready=None, source=None):
+                            launch=None, wait_ready=None, source=None,
+                            when='step'):
         """Zero live instances: serialized terminal launch, bounded readiness
         polling, session revalidation, then send to the new instance."""
         c = self.client
@@ -337,7 +340,8 @@ class Delivery:
         self.on_state('Sending…')
         try:
             code, reply, error = c.deliver_and_launch(
-                text, request_id=request_id, session=session, source=source)
+                text, request_id=request_id, session=session, source=source,
+                when=when)
         except c.SessionMismatchError as exc:
             reason = 'session_changed'
             error = f'session changed after launch: {exc}; transcript kept for review'

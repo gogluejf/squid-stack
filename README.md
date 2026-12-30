@@ -73,7 +73,8 @@ POST /audio · /audio-end     TTS-out relay: squid-tts-say forwards PCM chunks
 POST /uploads                store an attachment file (X-Upload-Id + X-Filename)
 DELETE /uploads/<uid>        remove a stored attachment
 POST /message                typed text → delivery, no Hex/WAV
-                             (attachments + optional region; source='panel')
+                             (attachments + optional region; source='panel';
+                              when='step' | 'turn', default 'step')
 POST /outbox/purge           drop terminal outbox entries (dry_run / older_than)
 WS   /ws                     {"cmd":"start"|"stop"|"status"|"speak"
                              |"stream_start"|"stream_stop"|"stream_status"}
@@ -100,6 +101,10 @@ POST /message   {"text": "...", "attachments": ["<uid>", ...],
 WS  stream_stop  {"cmd": "stream_stop", "attachments": ["<uid>", ...],
                   "region": { ... same shape ... }, "instance": "<tui-id>"}
 ```
+
+`when` picks the Squid-OS queue boundary: `step` (default) steers the current
+turn; `turn` waits for it to end. Panel answers use `turn` via the spec
+server's `/answer`, which forwards to this endpoint instead of shelling out.
 
 `attachments` lists only upload ids for *this* capture (missing ids are skipped, never
 swept from the store). Delivered files are moved to `~/.local/state/squid-gateway/consumed/`

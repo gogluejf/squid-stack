@@ -830,6 +830,14 @@ class Handler(BaseHTTPRequestHandler):
             inst = body.get('instance')
             if not isinstance(inst, str) or not inst.strip():
                 inst = None
+            # Boundary for the Squid-OS queue: 'step' (default, steer the
+            # current turn) or 'turn' (wait for the current turn to end).
+            # Anything else is a client error, never silently coerced.
+            when = body.get('when', 'step')
+            if when not in ('step', 'turn'):
+                self._json({'ok': False,
+                            'error': "when must be 'step' or 'turn'"}, 400)
+                return
             if CORE is None:
                 self._json({'ok': False,
                             'error': _CORE_ERROR or 'voice-core unavailable'},
@@ -848,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
                     region = None
                 result = CORE.deliver_text(text, attachments=uploads,
                                            instance=inst, source='panel',
-                                           region=region)
+                                           region=region, when=when)
             except Exception as exc:  # noqa: BLE001
                 self._json({'ok': False, 'error': str(exc)}, 500)
                 return

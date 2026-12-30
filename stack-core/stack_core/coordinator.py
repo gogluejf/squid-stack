@@ -130,7 +130,7 @@ class Coordinator:
         """
         if not wav_bytes:
             return CaptureResult(ok=True, label='idle')
-        fd, name = tempfile.mkstemp(suffix='.wav', prefix='voice-core-')
+        fd, name = tempfile.mkstemp(suffix='.wav', prefix='stack-core-')
         try:
             with open(fd, 'wb') as f:
                 f.write(wav_bytes)

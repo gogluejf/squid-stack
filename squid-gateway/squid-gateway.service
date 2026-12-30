@@ -1,8 +1,8 @@
-# squid-gateway — remote voice control over voice-core (no sponge,
+# squid-gateway — remote voice control over stack-core (no sponge,
 # no display, no xdotool).
 #
 # Deploy (idempotent):
-#   pip install -e ../voice-core        # or install voice-core to ~/.local/share/voice-core
+#   pip install -e ../stack-core        # or install stack-core to ~/.local/share/stack-core
 #   install -Dm755 squid_gateway.py ~/.local/bin/squid_gateway.py
 #   install -Dm755 squid-gw ~/.local/bin/squid-gw
 #   install -Dm644 squid-gateway.service ~/.config/systemd/user/squid-gateway.service
@@ -10,7 +10,7 @@
 #   systemctl --user enable --now squid-gateway
 
 [Unit]
-Description=squid-gateway (remote voice control via voice-core)
+Description=squid-gateway (remote voice control via stack-core)
 After=network.target hex.service
 
 [Service]
@@ -20,12 +20,12 @@ After=network.target hex.service
 Environment=SQUID_GATEWAY_HOST=127.0.0.1
 Environment=SQUID_GATEWAY_PORT=8820
 # systemd's default PATH lacks ~/.local/bin — hex lives there, and
-# voice-core shells out to `hex`. Without this, transcription fails with
+# stack-core shells out to `hex`. Without this, transcription fails with
 # "No such file or directory: 'hex'".
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Voice-core resolution: env override, then ~/.local/share/voice-core, then
-# the sibling checkout. Headless servers set VOICE_CORE_PATH if needed.
-#Environment=VOICE_CORE_PATH=%h/.local/share/voice-core
+# Voice-core resolution: env override, then ~/.local/share/stack-core, then
+# the sibling checkout. Headless servers set STACK_CORE_PATH if needed.
+#Environment=STACK_CORE_PATH=%h/.local/share/stack-core
 ExecStart=%h/.local/bin/squid_gateway.py
 Restart=on-failure
 RestartSec=2

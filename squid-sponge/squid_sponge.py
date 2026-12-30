@@ -16,15 +16,15 @@ import threading
 import time
 from pathlib import Path
 
-# voice-core is a sibling repo package; resolve it relative to this file
-# (installed layout: ~/.local/bin/squid_sponge.py + voice-core on sys.path,
+# stack-core is a sibling repo package; resolve it relative to this file
+# (installed layout: ~/.local/bin/squid_sponge.py + stack-core on sys.path,
 # or the checkout). Falls back to the shim import when unavailable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'voice-core'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'stack-core'))
 try:
-    from voice_core import Delivery, HexCapture, Coordinator, NO_SPEECH_EXIT
-    from voice_core import client as squid_client  # noqa: F401  (re-export)
-except ImportError:  # pragma: no cover - only when voice-core isn't installed
+    from stack_core import Delivery, HexCapture, Coordinator, NO_SPEECH_EXIT
+    from stack_core import client as squid_client  # noqa: F401  (re-export)
+except ImportError:  # pragma: no cover - only when stack-core isn't installed
     import squid_client  # noqa: F401
 
 HOME = Path.home()
@@ -177,7 +177,7 @@ def default_voice_stop():
 
 def _lazy_gi():
     """Import GTK/Xlib only at runtime so the module stays importable in
-    headless/CI environments (tests exercise voice_core instead)."""
+    headless/CI environments (tests exercise stack_core instead)."""
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
@@ -188,7 +188,7 @@ def _lazy_gi():
 
 class Sponge:
     """Desktop skin: X11 chord poll + GTK card. All capture/transcription/
-    delivery goes through voice_core — this class only observes the chord,
+    delivery goes through stack_core — this class only observes the chord,
     mutes audio, and paints feedback."""
 
     def __init__(self):
@@ -461,7 +461,7 @@ class Sponge:
             print(f'Voice silence failed (ignored): {exc}', flush=True)
 
     def _finish_sequence(self):
-        """Worker: stop Hex via voice-core and deliver the transcript."""
+        """Worker: stop Hex via stack-core and deliver the transcript."""
         result = self.core.stop()
         self.GLib.idle_add(self.stopped, result, False)
 

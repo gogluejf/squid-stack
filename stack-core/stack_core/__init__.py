@@ -1,10 +1,10 @@
-"""voice-core: the shared voice pipeline, in one place.
+"""stack-core: the shared voice pipeline, in one place.
 
 Skins (squid-sponge on the desktop, squid-gateway on a server) trigger
 captures; this package does Hex capture, transcription, and Squid-OS
 delivery. No display, no audio math, no filesystem inbox.
 
-    from voice_core import Coordinator, HexCapture, Delivery
+    from stack_core import Coordinator, HexCapture, Delivery
 
     core = Coordinator(HexCapture(), Delivery(), mode_check=my_mode_check)
     core.start()                    # hex dictation start (live mic)

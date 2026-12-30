@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""squid-gateway — remote voice control over voice-core.
+"""squid-gateway — remote voice control over stack-core.
 
 A tiny HTTP daemon (stdlib only) that lets a remote client (the deck
 a remote client, a phone, curl) dictate into Squid-OS:
@@ -7,7 +7,7 @@ a remote client, a phone, curl) dictate into Squid-OS:
     POST /start          → hex dictation start (live mic)
     POST /stop           → hex dictation stop --print; transcript is
                            delivered to the live Squid-OS TUI via the
-                           squid-os input gateway (voice-core pipeline)
+                           squid-os input gateway (stack-core pipeline)
     POST /message        → typed text (+ optional attachment ids) delivered
                            through the same pipeline, no Hex/WAV
     GET  /status         → {"state": "idle"|"recording", ...}
@@ -17,14 +17,14 @@ a remote client, a phone, curl) dictate into Squid-OS:
 WS control channel ({"cmd":"start"|"stop"|"status"}) plus STREAMED audio:
 {"cmd":"stream_start"} begins a streamed capture (binary PCM frames are
 accumulated), {"cmd":"stream_stop"} transcribes the finished WAV via
-voice-core (hex transcribe) and delivers through the same pipeline as
+stack-core (hex transcribe) and delivers through the same pipeline as
 /start — no sponge, no inbox, no xdotool. No virtual sinks or chord presses:
 nothing audio-stack-specific, so this ports anywhere.
 
 Design rules (see DESIGN.md):
   - Thin orchestrator: moves bytes, calls two engines (Hex STT, squid-os
     delivery). No DSP, no audio math.
-  - Reuses voice-core's single pipeline: `hex dictation` / `hex transcribe`
+  - Reuses stack-core's single pipeline: `hex dictation` / `hex transcribe`
     + squid-os delivery. No duplicated pipeline logic, no sponge needed.
   - One capture at a time; concurrent /start while recording is a no-op,
     /stop while idle is a clean no-op. Idempotent by construction.
@@ -57,29 +57,29 @@ STOP_TIMEOUT = 20        # ceiling for `hex dictation stop --print` (s)
 START_TIMEOUT = 15       # ceiling for `hex dictation start` (s)
 LOG_PREFIX = 'voice-gw'
 
-# voice-core: the shared pipeline (Hex capture + Squid-OS delivery).
-# Resolution order: VOICE_CORE_PATH env, ~/.local/share/voice-core (installed
-# layout), sibling checkout voice-core/ next to this file. The gateway is a
-# skin: it owns transport only; transcription/delivery live in voice-core.
+# stack-core: the shared pipeline (Hex capture + Squid-OS delivery).
+# Resolution order: STACK_CORE_PATH env, ~/.local/share/stack-core (installed
+# layout), sibling checkout stack-core/ next to this file. The gateway is a
+# skin: it owns transport only; transcription/delivery live in stack-core.
 _VC_CANDIDATES = [
-    os.environ.get('VOICE_CORE_PATH', ''),
-    str(Path.home() / '.local' / 'share' / 'voice-core'),
-    str(Path(__file__).resolve().parents[1] / 'voice-core'),
+    os.environ.get('STACK_CORE_PATH', ''),
+    str(Path.home() / '.local' / 'share' / 'stack-core'),
+    str(Path(__file__).resolve().parents[1] / 'stack-core'),
 ]
 for _vc in _VC_CANDIDATES:
     if _vc and Path(_vc).is_dir() and _vc not in sys.path:
         sys.path.insert(0, _vc)
 try:
-    from voice_core import (Coordinator, CaptureError, Delivery, HexCapture,
+    from stack_core import (Coordinator, CaptureError, Delivery, HexCapture,
                             purge_outbox, STATE_DIR, DEFAULT_OUTBOX,
                             DEFAULT_CONSUMED)
-except ImportError:  # pragma: no cover - voice-core not installed yet
+except ImportError:  # pragma: no cover - stack-core not installed yet
     Coordinator = CaptureError = Delivery = HexCapture = None
     STATE_DIR = Path.home() / '.local' / 'state' / 'squid-gateway'
     DEFAULT_OUTBOX = DEFAULT_CONSUMED = None
 
-# ── voice-core (single pipeline; no sponge, no xdotool) ─────────────────────
-# The gateway drives voice-core directly. /start -> Coordinator.start()
+# ── stack-core (single pipeline; no sponge, no xdotool) ─────────────────────
+# The gateway drives stack-core directly. /start -> Coordinator.start()
 # (hex dictation start on the default mic); /stop -> Coordinator.stop()
 # (hex dictation stop --print -> delivery). Streamed audio -> Coordinator
 # .transcribe_bytes() (hex transcribe --json -> delivery). Uploads are held
@@ -89,7 +89,7 @@ except ImportError:  # pragma: no cover - voice-core not installed yet
 # its SQUID-mode gate in its own skin.
 def _make_core():
     if Coordinator is None:
-        raise RuntimeError('voice-core not importable — install voice-core '
+        raise RuntimeError('stack-core not importable — install stack-core '
                            '(see squid-gateway install)')
     return Coordinator(hex_capture=HexCapture(), delivery=Delivery(),
                        mode_check=lambda: True, log=lambda m: print(
@@ -107,7 +107,7 @@ else:
 
 # ── capture state ────────────────────────────────────────────────────────────
 class Capture:
-    """One-at-a-time capture state, backed by voice-core.
+    """One-at-a-time capture state, backed by stack-core.
 
     idle -> recording -> idle. Start/stop run synchronously through the
     coordinator; the lock guards the flag, Hex/CLI work runs outside it.
@@ -124,7 +124,7 @@ class Capture:
     def try_start(self):
         if CORE is None:
             with self._lock:
-                self.last_error = _CORE_ERROR or 'voice-core unavailable'
+                self.last_error = _CORE_ERROR or 'stack-core unavailable'
             return False
         with self._lock:
             if self.state != 'idle':
@@ -179,9 +179,9 @@ class Capture:
 CAPTURE = Capture()
 
 
-# ── Audio IN — streamed mic → WAV → voice-core ────────────────────────────
+# ── Audio IN — streamed mic → WAV → stack-core ────────────────────────────
 # The client streams mic PCM as binary WS frames. The gateway accumulates
-# them, builds a WAV in memory, and hands it to voice-core
+# them, builds a WAV in memory, and hands it to stack-core
 # (Coordinator.transcribe_bytes: hex transcribe --json -> delivery).
 # Uploads for THIS capture are resolved from the gateway's own upload store
 # and passed to delivery as paths — no inbox, no sidecars, no polling.
@@ -213,7 +213,7 @@ class UploadStore:
     """
 
     def __init__(self, root=None):
-        # Same state root as voice-core's outbox/consumed: STATE_DIR.
+        # Same state root as stack-core's outbox/consumed: STATE_DIR.
         self.root = Path(root) if root else STATE_DIR / 'uploads'
         self._lock = threading.Lock()
 
@@ -252,7 +252,7 @@ UPLOADS = UploadStore()
 
 class AudioIn:
     """Accumulates streamed mic PCM for ONE active capture. On finish(),
-    transcribes + delivers via voice-core and returns the reply dict."""
+    transcribes + delivers via stack-core and returns the reply dict."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -286,7 +286,7 @@ class AudioIn:
             return True
 
     def finish(self, attachments=None, instance=None, region=None, when='step'):
-        """Transcribe the accumulated WAV via voice-core, then deliver.
+        """Transcribe the accumulated WAV via stack-core, then deliver.
 
         `attachments` lists upload ids for THIS capture (resolved from the
         gateway's UploadStore, never a directory sweep). `instance` pins
@@ -312,7 +312,7 @@ class AudioIn:
                     'detail': f'too short ({len(pcm)} bytes < {MIN_PCM_BYTES}); '
                               'nothing dropped'}
         if CORE is None:
-            return {'ok': False, 'error': _CORE_ERROR or 'voice-core unavailable'}
+            return {'ok': False, 'error': _CORE_ERROR or 'stack-core unavailable'}
         uploads = UPLOADS.resolve(attachments)
         if attachments and not uploads:
             print(f'{LOG_PREFIX}: attachments listed {len(attachments)} id(s) '
@@ -505,7 +505,7 @@ def ws_handle_control(conn, cmd_obj):
         inst = cmd_obj.get('instance')
         if not isinstance(inst, str) or not inst.strip():
             inst = None
-        # Panel-drawn region: forward verbatim; voice-core validates
+        # Panel-drawn region: forward verbatim; stack-core validates
         # shape (path + >= 1 stroke of >= 2 points) and drops bad ones.
         region = cmd_obj.get('region')
         if not isinstance(region, dict):
@@ -784,7 +784,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'deleted': removed})
             return
         if path == '/outbox/purge':
-            # Drop terminal entries (done / rejected:*) from the voice-core
+            # Drop terminal entries (done / rejected:*) from the stack-core
             # outbox. Body: {"dry_run": bool, "older_than": seconds}.
             # In-flight (sending / uncertain) and legacy entries are kept.
             # A purge is permanent: no backup copy is kept.
@@ -802,7 +802,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': False, 'error': 'older_than must be a number'}, 400)
                 return
             if purge_outbox is None:
-                self._json({'ok': False, 'error': 'voice-core unavailable'}, 503)
+                self._json({'ok': False, 'error': 'stack-core unavailable'}, 503)
                 return
             result = purge_outbox(dry_run=dry_run, older_than=older_than)
             print(f'{LOG_PREFIX}: outbox purge dry_run={dry_run} '
@@ -811,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/message':
             # Typed text, no capture: resolve attachment ids from the
-            # upload store, then deliver through the shared voice-core
+            # upload store, then deliver through the shared stack-core
             # tail (source='panel'). No Hex, no WAV, no capture state.
             try:
                 length = int(self.headers.get('Content-Length', 0))
@@ -846,7 +846,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if CORE is None:
                 self._json({'ok': False,
-                            'error': _CORE_ERROR or 'voice-core unavailable'},
+                            'error': _CORE_ERROR or 'stack-core unavailable'},
                            503)
                 return
             uploads = UPLOADS.resolve(atts)
@@ -855,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
                       f'{len(atts)} id(s) but none found in upload store; '
                       f'attaching nothing', flush=True)
             try:
-                # Panel-drawn region: forward verbatim; voice-core validates
+                # Panel-drawn region: forward verbatim; stack-core validates
                 # shape (path + >= 1 stroke of >= 2 points) and drops bad ones.
                 region = body.get('region')
                 if not isinstance(region, dict):

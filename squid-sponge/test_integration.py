@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end integration tests: real voice_core Coordinator/Delivery + real squid-os client
+"""End-to-end integration tests: real stack_core Coordinator/Delivery + real squid-os client
 against a fake `squid-os` CLI subprocess shim and real Unix sockets.
 
 Covers capture-to-queue happy path and error paths WITHOUT paid model calls,
@@ -23,10 +23,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'voice-core'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'stack-core'))
 import squid_sponge  # noqa: E402
 import squid_client  # noqa: E402
-from voice_core import Delivery, HexCapture  # noqa: E402
+from stack_core import Delivery, HexCapture  # noqa: E402
 
 # Fake CLI: canned outcomes keyed by request id. Replies use protocol
 # statuses the controller's _finalize actually accepts ('accepted' for the
@@ -130,7 +130,7 @@ class IntegrationHarness(unittest.TestCase):
         return self.controller.deliver(text, runtime_dir=self.runtime, **kwargs)
 
     def finish_capture(self):
-        from voice_core import Coordinator
+        from stack_core import Coordinator
 
         def runner(args, **kw):
             if tuple(args) == ('hex', 'dictation', 'start'):

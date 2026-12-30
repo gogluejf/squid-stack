@@ -7,19 +7,19 @@ die()  { echo "✘ $*" >&2; exit 1; }
 
 command -v python3 >/dev/null || die "python3 not found"
 
-# voice-core: installable package (Hex + delivery + coordinator). The gateway
+# stack-core: installable package (Hex + delivery + coordinator). The gateway
 # is a skin over it; no sponge, no X11, no xdotool needed.
-VC_DIR="$SCRIPT_DIR/../voice-core"
+VC_DIR="$SCRIPT_DIR/../stack-core"
 if [ -f "$VC_DIR/pyproject.toml" ]; then
-    if python3 -c "import voice_core" 2>/dev/null; then
-        info "voice-core already importable"
+    if python3 -c "import stack_core" 2>/dev/null; then
+        info "stack-core already importable"
     else
-        info "Installing voice-core..."
+        info "Installing stack-core..."
         python3 -m pip install --user -e "$VC_DIR" || \
-            die "voice-core install failed (python3 -m pip install --user -e $VC_DIR)"
+            die "stack-core install failed (python3 -m pip install --user -e $VC_DIR)"
     fi
 else
-    die "voice-core not found at $VC_DIR"
+    die "stack-core not found at $VC_DIR"
 fi
 
 command -v hex >/dev/null || warn "hex CLI not found on PATH — capture will fail until Hex is installed"

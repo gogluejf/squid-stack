@@ -3,3 +3,4 @@ __pycache__/
 voice_core.egg-info/
 __pycache__/
 *.pyc
+stack_core.egg-info/

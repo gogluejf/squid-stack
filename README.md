@@ -3,7 +3,7 @@
 **Your voice, your files, and your media are first-class inputs to your OS.** squid-stack is the
 input companion for [Squid-OS](https://github.com/gogluejf/squid-os) — hold a hotkey, speak, and
 command your entire machine without ever leaving what you're doing, or attach a file or draw on an
-image and let the same pipeline carry it in. Paired with **OS-Voice** on the Squid-OS side, the
+image and let the same pipeline carry it in. Paired with **[os-voice](https://github.com/gogluejf/squid-os/tree/master/defaultconfig/skills/os-voice)** on the Squid-OS side, the
 loop closes: you talk, the harness acts, and it talks back.
 
 No cloud. No API keys. No accounts. Every byte of speech, file, and image is captured, transcribed,
@@ -13,6 +13,10 @@ What makes it more than a dictation script is the loop it closes. Speech becomes
 becomes an instruction to the OS, the OS acts, and the result is spoken back — with the same
 pipeline reachable three ways (keyboard hotkey, HTTP/WebSocket control API, streamed audio) and
 never duplicated between them.
+
+## Pairs with Squid Panel
+
+Squid-stack works best with [Squid Panel](https://github.com/gogluejf/squid-panel) — its remote front end. The Panel is the eyes: it shows what the harness is doing live and lets you answer from a browser tab. Squid-stack is the voice and the way in — mic captures, typed messages, file uploads and drawn regions flow through the gateway, and speech back rides the same tee. On the desktop alone, squid-stack is a hotkey dictation loop; with the Panel, it becomes a phone-first control surface for a remote machine.
 
 ## Architecture
 

@@ -176,11 +176,21 @@ def cmd_speak_raw(args):
         # panes, the panes play the audio and the CLI does NOT play it
         # locally — one generation, one output, no double play. The original
         # design played BOTH (aplay + relay), which doubled the sound.
-        while True:
-            b = resp.read(65536)
-            if not b:
-                break
-            forward_chunk_to_gateway(b, sr)
+        # If the relay breaks mid-stream (gateway dropped, listener gone),
+        # drain the rest of the response so the server finishes, then report
+        # once instead of dying on the first failed chunk.
+        try:
+            while True:
+                b = resp.read(65536)
+                if not b:
+                    break
+                forward_chunk_to_gateway(b, sr)
+        except Exception as e:
+            while True:
+                b = resp.read(65536)
+                if not b:
+                    break
+            die(f"gateway tee broken mid-stream: {e} — nothing was played", 3)
         # Tell the gateway the utterance is complete so it can signal
         # tts_done to listening panes.
         end_gateway_tee(sr)
@@ -196,6 +206,14 @@ def cmd_speak_raw(args):
         shutil.copyfileobj(resp, player.stdin)
     except BrokenPipeError:
         pass  # user interrupted playback — normal
+    except Exception as e:
+        # Server stream broke mid-playback (HTTPException: IncompleteRead, ...)
+        try:
+            player.stdin.close()
+        except Exception:
+            pass
+        player.wait()
+        die(f"stream broke mid-playback: {e}", 3)
     finally:
         try:
             player.stdin.close()
@@ -266,6 +284,13 @@ def cmd_speak(args):
         shutil.copyfileobj(resp, player.stdin)
     except BrokenPipeError:
         pass  # user interrupted playback — normal
+    except Exception as e:
+        try:
+            player.stdin.close()
+        except Exception:
+            pass
+        player.wait()
+        die(f"stream broke mid-playback: {e}", 3)
     finally:
         try:
             player.stdin.close()

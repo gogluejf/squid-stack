@@ -285,7 +285,7 @@ class AudioIn:
             self._pcm.append(pcm)
             return True
 
-    def finish(self, attachments=None, instance=None, region=None):
+    def finish(self, attachments=None, instance=None, region=None, when='step'):
         """Transcribe the accumulated WAV via voice-core, then deliver.
 
         `attachments` lists upload ids for THIS capture (resolved from the
@@ -319,7 +319,8 @@ class AudioIn:
                   f'but none found in upload store; attaching nothing',
                   flush=True)
         result = CORE.transcribe_bytes(wav_bytes(pcm), attachments=uploads,
-                                       instance=instance, region=region)
+                                       instance=instance, region=region,
+                                       when=when)
         return {'ok': result.ok, 'captured': True,
                 'transcript': result.transcript,
                 'label': result.label, 'error': result.error}
@@ -509,7 +510,12 @@ def ws_handle_control(conn, cmd_obj):
         region = cmd_obj.get('region')
         if not isinstance(region, dict):
             region = None
-        reply = AUDIO.finish(attachments=atts, instance=inst, region=region)
+        when = cmd_obj.get('when', 'step')
+        if when not in ('step', 'turn'):
+            return {'ok': False, 'cmd': 'stream_stop',
+                    'error': "when must be 'step' or 'turn'"}
+        reply = AUDIO.finish(attachments=atts, instance=inst, region=region,
+                             when=when)
         reply['cmd'] = 'stream_stop'
         return reply
     if cmd == 'stream_status':

@@ -121,7 +121,7 @@ class Coordinator:
 
     # -- file / streamed audio ----------------------------------------------
     def transcribe_bytes(self, wav_bytes, attachments=None, runtime_dir=None,
-                         instance=None, region=None):
+                         instance=None, region=None, when='step'):
         """Transcribe an in-memory WAV (gateway stream) and deliver it.
 
         The WAV is written to a temp file for `hex transcribe` and deleted
@@ -157,7 +157,7 @@ class Coordinator:
             return CaptureResult(ok=True, label='idle')
         return self._deliver_text(text, attachments=attachments,
                                   runtime_dir=runtime_dir, instance=instance,
-                                  source='voice', region=region)
+                                  source='voice', region=region, when=when)
 
     # -- typed text (no capture) ----------------------------------------------
     def deliver_text(self, text, attachments=None, runtime_dir=None,

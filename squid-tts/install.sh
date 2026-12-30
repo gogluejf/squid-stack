@@ -61,6 +61,10 @@ esac
 # ─── 3. Deploy server + systemd unit ────────────────────────────────────────
 echo "→ Deploying server + systemd unit..."
 install -Dm755 "$SCRIPT_DIR/squid_tts_server.py" "$BIN_LINK"
+# Put the client on PATH so skills/tools call bare `squid-tts-say`.
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$SCRIPT_DIR/squid-tts-say" "$HOME/.local/bin/squid-tts-say"
+info "squid-tts-say -> $SCRIPT_DIR/squid-tts-say"
 # Copy backends package next to the deployed server
 mkdir -p "$HOME/.local/bin/backends"
 cp -f "$SCRIPT_DIR/backends/"*.py "$HOME/.local/bin/backends/"

@@ -17,6 +17,12 @@ Environment=SPONGE_DEBUG=1
 ExecStart=%h/.local/bin/squid_sponge.py
 Restart=on-failure
 RestartSec=2
+# Boot race: graphical-session.target can fire before X11 exists, so the
+# Xlib.Display() open fails and RestartSec retries keep crashing until
+# X appears (usually ~25s later). Default StartLimitBurst=5 would give
+# up before that; allow ~60 restarts over 3 minutes to ride it out.
+StartLimitIntervalSec=180
+StartLimitBurst=60
 Environment=XDG_CURRENT_DESKTOP=GNOME
 
 [Install]

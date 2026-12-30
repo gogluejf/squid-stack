@@ -16,7 +16,12 @@ class FakeRunner:
     def __call__(self, args, **kwargs):
         args = tuple(args)
         self.calls.append(args)
-        rc, stdout, stderr = self.responses.get(args, self.default)
+        value = self.responses.get(args, self.default)
+        # A list value is a script: pop the next (rc, stdout, stderr) per
+        # call, so a retried argv can fail first and succeed second.
+        if isinstance(value, list):
+            value = value.pop(0) if value else self.default
+        rc, stdout, stderr = value
         return _Result(rc, stdout, stderr)
 
 
@@ -29,6 +34,10 @@ class _Result:
 
 def hex_dictation_start():
     return ('hex', 'dictation', 'start')
+
+
+def hex_restart():
+    return ('hex', 'restart')
 
 
 def hex_dictation_stop_print():

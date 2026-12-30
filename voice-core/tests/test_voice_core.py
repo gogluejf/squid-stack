@@ -90,6 +90,34 @@ class TestHexCapture(unittest.TestCase):
                                       (1, '', 'boom')})
         with self.assertRaises(RuntimeError):
             HexCapture(runner=runner).start()
+        self.assertEqual(runner.calls, [fake_hex.hex_dictation_start()])
+
+    def test_not_listening_restarts_hex_and_retries(self):
+        # Boot race: hex.service started before X11, listener stuck
+        # 'waiting'. First start fails 'not listening'; restart revives
+        # it and the retry must succeed.
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): [
+                (1, '', 'hex: Hex is not listening; enable it in Settings'),
+                (0, '', ''),
+            ],
+            fake_hex.hex_restart(): (0, '', ''),
+        })
+        self.assertEqual(HexCapture(runner=runner).start(), '')
+        self.assertEqual(runner.calls, [fake_hex.hex_dictation_start(),
+                                        fake_hex.hex_restart(),
+                                        fake_hex.hex_dictation_start()])
+
+    def test_not_listening_retry_failure_still_raises(self):
+        runner = fake_hex.FakeRunner({
+            fake_hex.hex_dictation_start(): [
+                (1, '', 'hex: Hex is not listening'),
+                (1, '', 'hex: Hex is not listening'),
+            ],
+            fake_hex.hex_restart(): (0, '', ''),
+        })
+        with self.assertRaisesRegex(RuntimeError, 'after restart'):
+            HexCapture(runner=runner).start()
 
     def test_no_speech_exit_4_is_normal(self):
         runner = fake_hex.FakeRunner({fake_hex.hex_dictation_stop_print():

@@ -50,13 +50,27 @@ class HexCapture:
         """Start a live dictation capture on Hex's default microphone.
 
         Raises on CLI failure; callers map this to a capture error.
+        Boot race: hex.service can start before X11 exists, leaving its
+        listener in 'waiting' state permanently. 'Hex is not listening' is
+        that stale-daemon case, so `hex restart` (which waits until it
+        answers) and retry once before giving up.
         """
         args = ['hex', 'dictation', 'start']
         if raw:
             args.append('--raw')
         r = self.runner(args, timeout=self.timeout)
+        if r.returncode == 0:
+            return r.stdout
+        detail = r.stderr.strip() or r.stdout.strip()
+        if 'not listening' not in detail.lower():
+            raise RuntimeError(f'hex dictation start failed: {detail}')
+        try:
+            self.runner(['hex', 'restart'], timeout=self.timeout)
+        except Exception:
+            pass  # retry below reports the real failure
+        r = self.runner(args, timeout=self.timeout)
         if r.returncode != 0:
-            raise RuntimeError(f'hex dictation start failed: '
+            raise RuntimeError(f'hex dictation start failed after restart: '
                                f'{r.stderr.strip() or r.stdout.strip()}')
         return r.stdout
 
